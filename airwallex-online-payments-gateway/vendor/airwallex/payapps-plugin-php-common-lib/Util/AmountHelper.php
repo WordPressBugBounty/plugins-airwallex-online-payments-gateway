@@ -10,9 +10,7 @@ class AmountHelper
     {
         $decimalPlaces = PaymentIntent::CURRENCY_TO_DECIMAL[strtoupper($currency)] ?? 2;
         $precision = pow(10, $decimalPlaces);
-        $minThreshold = 1 / $precision;
-
-        return abs($amountA - $amountB) < $minThreshold;
+        return round($amountA * $precision) === round($amountB * $precision);
     }
 
     public static function convertAmountToBaseAmount($paymentIntent, $amount)

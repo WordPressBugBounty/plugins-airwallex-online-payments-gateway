@@ -59,7 +59,7 @@ jQuery(function ($) {
         params.set('order_id', String(orderId));
         params.set('intent_id', paymentIntent);
         if (orderKey) {
-            params.set('key', orderKey);
+            params.set('order_ref', orderKey);
         }
         const airwallexSave = document.getElementById('airwallex-save') as HTMLInputElement | null;
         if (airwallexSave && airwallexSave.checked) {

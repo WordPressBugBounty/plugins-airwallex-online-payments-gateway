@@ -534,12 +534,12 @@ class Main {
 				$order = wc_get_order( $order_id );
 				if ( is_a( $order, 'WC_Order' ) ) {
 					$confirmationUrl .= ( strpos( $confirmationUrl, '?' ) === false ) ? '?' : '&';
-					$confirmationUrl .= 'order_id=' . $order_id . '&key=' . rawurlencode( $order->get_order_key() );
+					$confirmationUrl .= 'order_id=' . $order_id . '&order_ref=' . rawurlencode( $order->get_order_key() );
 					// phpcs:ignore WordPress.Security.NonceVerification.Recommended,WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- WooCommerce-controlled query var on the order-pay endpoint; wc_clean() sanitizes the value but the sniff doesn't recognize it.
 					$orderKey = isset($_GET['key']) ? wc_clean(wp_unslash( $_GET['key'] )) : '';
 					$orderPayUrl = WC()->api_request_url('airwallex_process_order_pay');
 					$orderPayUrl .= ( strpos( $orderPayUrl, '?' ) === false ) ? '?' : '&';
-					$orderPayUrl .= 'order_id=' . $order_id . '&key=' . $orderKey;
+					$orderPayUrl .= 'order_id=' . $order_id . '&order_ref=' . $orderKey;
 					$commonScriptData['processOrderPayUrl'] = $orderPayUrl;
 					$commonScriptData['billingFirstName'] = $order->get_billing_first_name();
 					$commonScriptData['billingLastName'] = $order->get_billing_last_name();

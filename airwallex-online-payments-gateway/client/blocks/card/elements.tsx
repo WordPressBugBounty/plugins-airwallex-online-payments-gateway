@@ -112,7 +112,7 @@ const confirmPayment      = ({
 	const airwallexSaveChecked = (document.getElementById('airwallex-save') as HTMLInputElement | null)?.checked;
 	const confirmUrlBase = settings.confirm_url as string;
 	const separator = confirmUrlBase.includes('?') ? '&' : '?';
-	const orderKeyQuery = paymentDetails.orderKey ? `&key=${encodeURIComponent(paymentDetails.orderKey)}` : '';
+	const orderKeyQuery = paymentDetails.orderKey ? `&order_ref=${encodeURIComponent(paymentDetails.orderKey)}` : '';
 	const confirmUrl = `${confirmUrlBase}${separator}order_id=${paymentDetails.orderId}&intent_id=${paymentDetails.paymentIntent}${orderKeyQuery}&is_airwallex_save_checked=${airwallexSaveChecked}`;
 
 	const card            = getAirwallexElement('card');

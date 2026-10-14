@@ -125,7 +125,7 @@ class AirwallexController {
 
 	public function processOrderPay() {
 		try {
-			if ( isset( $_POST['woocommerce_pay'], $_GET['key'] ) ) {
+			if ( isset( $_POST['woocommerce_pay'], $_GET['order_ref'] ) ) {
 				$nonce_value = wc_get_var( $_REQUEST['woocommerce-pay-nonce'], wc_get_var( $_REQUEST['_wpnonce'], '' ) ); // @codingStandardsIgnoreLine.
 	
 				if ( ! wp_verify_nonce( $nonce_value, 'woocommerce-pay' ) ) {
@@ -136,7 +136,7 @@ class AirwallexController {
 			}
 
 			// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- wc_clean() recursively sanitizes the value, but the sniff doesn't recognize it.
-			$order_key = isset($_GET['key']) ? wc_clean( wp_unslash( $_GET['key'] ) ) : '';
+			$order_key = isset($_GET['order_ref']) ? wc_clean( wp_unslash( $_GET['order_ref'] ) ) : '';
 			$order_id  = isset($_GET['order_id']) ? absint( $_GET['order_id'] ) : 0;
 			$order     = wc_get_order( $order_id );
 			if ( ! $order || ! hash_equals( $order_key, $order->get_order_key() ) || ! $order->needs_payment() ) {

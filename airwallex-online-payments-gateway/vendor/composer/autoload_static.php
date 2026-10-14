@@ -4,10 +4,10 @@
 
 namespace Composer\Autoload;
 
-class ComposerStaticInit5d90e83245aa356a4598e1a6a39d6306
+class ComposerStaticInit347dc9b0d2032dba635a49cfd20d3e02
 {
     public static $prefixLengthsPsr4 = array (
-        'A' => 
+        'A' =>
         array (
             'Airwallex\\PayappsPlugin\\CommonLibrary\\' => 38,
             'Airwallex\\' => 10,
@@ -15,12 +15,12 @@ class ComposerStaticInit5d90e83245aa356a4598e1a6a39d6306
     );
 
     public static $prefixDirsPsr4 = array (
-        'Airwallex\\PayappsPlugin\\CommonLibrary\\' => 
+        'Airwallex\\PayappsPlugin\\CommonLibrary\\' =>
         array (
             0 => __DIR__ . '/../..' . '/payapps-plugin-php-common-lib',
             1 => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib',
         ),
-        'Airwallex\\' => 
+        'Airwallex\\' =>
         array (
             0 => __DIR__ . '/../..' . '/includes',
         ),
@@ -206,9 +206,9 @@ class ComposerStaticInit5d90e83245aa356a4598e1a6a39d6306
     public static function getInitializer(ClassLoader $loader)
     {
         return \Closure::bind(function () use ($loader) {
-            $loader->prefixLengthsPsr4 = ComposerStaticInit5d90e83245aa356a4598e1a6a39d6306::$prefixLengthsPsr4;
-            $loader->prefixDirsPsr4 = ComposerStaticInit5d90e83245aa356a4598e1a6a39d6306::$prefixDirsPsr4;
-            $loader->classMap = ComposerStaticInit5d90e83245aa356a4598e1a6a39d6306::$classMap;
+            $loader->prefixLengthsPsr4 = ComposerStaticInit347dc9b0d2032dba635a49cfd20d3e02::$prefixLengthsPsr4;
+            $loader->prefixDirsPsr4 = ComposerStaticInit347dc9b0d2032dba635a49cfd20d3e02::$prefixDirsPsr4;
+            $loader->classMap = ComposerStaticInit347dc9b0d2032dba635a49cfd20d3e02::$classMap;
 
         }, null, ClassLoader::class);
     }

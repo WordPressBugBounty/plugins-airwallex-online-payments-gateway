@@ -768,7 +768,7 @@ class Card extends WC_Payment_Gateway {
 			if ( 'redirect' === $this->get_option( 'checkout_form_type' ) && ! $tokenIdFromRequest ) {
 				$redirectUrl = $this->get_payment_url( 'airwallex_payment_method_card' );
 				$redirectUrl .= ( strpos( $redirectUrl, '?' ) === false ) ? '?' : '&';
-				$redirectUrl .= 'order_id=' . $order_id . '&key=' . rawurlencode( $order->get_order_key() );
+				$redirectUrl .= 'order_id=' . $order_id . '&order_ref=' . rawurlencode( $order->get_order_key() );
 				$result['redirect'] = $redirectUrl;
 			} else {
 				$result += [

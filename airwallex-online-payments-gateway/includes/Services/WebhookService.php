@@ -248,12 +248,13 @@ class WebhookService {
 	 */
 	private function verifySignature( $headers, $msg ) {
 		$secret = Util::getWebhookSecret();
+		$secret = is_string( $secret ) ? trim( $secret ) : '';
 
 		// A webhook must never be accepted unless it is authenticated with a secret that is
 		// actually configured. Refuse to verify when the secret, timestamp or signature is
 		// empty rather than computing an HMAC with an empty key, which an attacker can
 		// trivially reproduce on a store that never set a webhook secret.
-		if ( empty($secret) || '' === (string) $secret ) {
+		if ( '' === $secret ) {
 			throw new Exception( 'Webhook secret is not configured; refusing to process the webhook.' );
 		}
 

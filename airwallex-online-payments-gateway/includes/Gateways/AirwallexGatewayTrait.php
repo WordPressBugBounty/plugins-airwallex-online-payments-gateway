@@ -159,7 +159,7 @@ trait AirwallexGatewayTrait {
 		$url .= 'order_id=' . rawurlencode( (string) $orderId ) . '&intent_id=' . rawurlencode( (string) $intentId );
 		$order = wc_get_order( $orderId );
 		if ( $order ) {
-			$url .= '&key=' . rawurlencode( $order->get_order_key() );
+			$url .= '&order_ref=' . rawurlencode( $order->get_order_key() );
 		}
 		return $url;
 	}
@@ -303,9 +303,9 @@ trait AirwallexGatewayTrait {
 	public function getOrderFromRequest($referrer = '') {
 		$orderId = 0;
 
-		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Redirect-back and payment page handler. order_id is cast to (int); access is authorized by hash_equals() against the order key below, not by a nonce.
+		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Redirect-back and payment page handler. order_id is cast to (int); access is authorized by the order key or the checkout session below, not by a nonce.
 		if (!empty($_GET['order_id'])) {
-			// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Redirect-back and payment page handler. order_id is cast to (int); access is authorized by hash_equals() against the order key below, not by a nonce.
+			// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Redirect-back and payment page handler. order_id is cast to (int); access is authorized by the order key or the checkout session below, not by a nonce.
 			$orderId = (int) $_GET['order_id'];
 		}
 
@@ -338,15 +338,35 @@ trait AirwallexGatewayTrait {
 		}
 
 		// phpcs:ignore WordPress.Security.NonceVerification.Recommended,WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Order key is the authorization secret for this order; wc_clean() sanitizes the value.
-		$orderKey = isset( $_GET['key'] ) ? wc_clean( wp_unslash( $_GET['key'] ) ) : '';
+		$orderKey = isset( $_GET['order_ref'] ) ? wc_clean( wp_unslash( $_GET['order_ref'] ) ) : '';
 		if ( ! is_string( $orderKey ) ) {
 			$orderKey = '';
 		}
-		if ( ! hash_equals( $orderKey, (string) $order->get_order_key() ) ) {
+		$storedOrderKey = (string) $order->get_order_key();
+		$keyMatches     = ( '' !== $orderKey && hash_equals( $storedOrderKey, $orderKey ) );
+		if ( ! $keyMatches && ! $this->sessionOwnsOrder( $order ) ) {
 			throw new Exception( esc_html__( 'You are not authorized to view this order.', 'airwallex-online-payments-gateway' ) );
 		}
 
 		return $order;
+	}
+
+	private function sessionOwnsOrder( $order ) {
+		if ( ! function_exists( 'WC' ) || ! WC()->session ) {
+			return false;
+		}
+
+		$orderId = (int) $order->get_id();
+		if ( $orderId <= 0 ) {
+			return false;
+		}
+
+		$sessionOrderIds = array(
+			(int) WC()->session->get( 'airwallex_order', 0 ),
+			(int) WC()->session->get( 'order_awaiting_payment', 0 ),
+		);
+
+		return in_array( $orderId, $sessionOrderIds, true );
 	}
 
 	public function add_subscription_payment_meta( $paymentMeta, $subscription ) {

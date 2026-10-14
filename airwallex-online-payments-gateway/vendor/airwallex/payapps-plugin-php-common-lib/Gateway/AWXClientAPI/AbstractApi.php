@@ -106,6 +106,10 @@ abstract class AbstractApi
             }
             throw new RequestException($body);
         }
+        // A server error may contain valid JSON, so reject it before success parsing.
+        if ($statusCode >= 500) {
+            throw new \Exception('Server error: HTTP ' . $statusCode);
+        }
         if ($body === 'ok') {
             return;
         }

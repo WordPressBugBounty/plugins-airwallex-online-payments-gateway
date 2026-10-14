@@ -142,7 +142,7 @@ class AirwallexCardWCBlockSupport extends AirwallexWCBlockSupport {
 				$order       = $context->order;
 				$redirectUrl = $this->gateway->get_payment_url( 'airwallex_payment_method_card' );
 				$redirectUrl .= ( strpos( $redirectUrl, '?' ) === false ) ? '?' : '&';
-				$redirectUrl .= 'order_id=' . $order->get_id() . '&key=' . rawurlencode( $order->get_order_key() );
+				$redirectUrl .= 'order_id=' . $order->get_id() . '&order_ref=' . rawurlencode( $order->get_order_key() );
 				$result->set_redirect_url( $redirectUrl );
 			}
 		}

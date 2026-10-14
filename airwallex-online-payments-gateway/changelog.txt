@@ -1,5 +1,8 @@
 *** WooCommerce Airwallex Online Payments Gateway Changelog ***
 
+2026-10-14 - version 1.38.0
+* Add - Improve checkout security with session validation
+
 2026-10-08 - version 1.37.0
 * Fix - Resolved card payment issue when billing email was entered after selecting "Card" as preferred payment method
 

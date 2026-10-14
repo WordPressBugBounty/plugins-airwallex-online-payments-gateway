@@ -2,6 +2,7 @@ import {
     initAirwallex,
     getLocaleFromBrowserLanguage
 } from "./utils";
+import { RedirectUrl } from "./redirectUrl";
 
 interface RedirectDataResponse {
     data?: {
@@ -19,10 +20,12 @@ jQuery(function ($) {
         (el as HTMLElement).style.visibility = 'hidden';
     });
 
+    const isAPMPage = location.href.includes('airwallex_payment_method_all') || location.href.includes('airwallex_main');
+
     const createElement = async () => {
         let getRedirectDataUrl = '';
         let security = '';
-        if (location.href.includes('airwallex_payment_method_all') || location.href.includes('airwallex_main')) {
+        if (isAPMPage) {
             getRedirectDataUrl = awxCommonData.getApmRedirectData.url;
             security = awxCommonData.getApmRedirectData.nonce;
         } else if (location.href.includes('airwallex_payment_method_wechat') || location.href.includes('airwallex_wechat')) {
@@ -33,11 +36,11 @@ jQuery(function ($) {
             security = awxCommonData.getCardRedirectData.nonce;
         }
 
-        const urlParams = new URLSearchParams(window.location.search);
-        const orderKey = urlParams.get('key') || '';
+        const redirectUrl = RedirectUrl.from(window.location.search);
+        const orderKey = redirectUrl.orderKey();
 
         const redirectData: RedirectDataResponse = await $.ajax({
-            url: getRedirectDataUrl + '&security=' + security + '&order_id=' + urlParams.get('order_id') + '&key=' + encodeURIComponent(orderKey),
+            url: getRedirectDataUrl + '&security=' + security + '&order_id=' + redirectUrl.orderId() + '&order_ref=' + encodeURIComponent(orderKey),
             method: 'GET',
             dataType: 'json',
         });
@@ -81,21 +84,21 @@ jQuery(function ($) {
                 successMessage.style.display = 'block';
             }
             confirmationUrl += confirmationUrl.indexOf('?') !== -1 ? '&' : '?';
-            location.href = `${confirmationUrl}order_id=${orderId}&intent_id=${paymentIntentId}&key=${encodeURIComponent(orderKey)}&is_airwallex_save_checked=true`;
+            location.href = `${confirmationUrl}order_id=${orderId}&intent_id=${paymentIntentId}&order_ref=${encodeURIComponent(orderKey)}&is_airwallex_save_checked=true`;
         });
 
         window.addEventListener('onError', (event: Event) => {
             const detail = (event as CustomEvent<{ error?: { code?: string } }>).detail;
             const errorEl = document.getElementById('airwallex-error-message');
             if (errorEl && detail?.error?.code === 'no_payment_methods') {
-                errorEl.textContent = 'No available payment methods.';
+                return;
             }
             $.ajax({
                 url: awxCommonData.updateOrderStatusAfterPaymentDecline.url + '&security=' + awxCommonData.updateOrderStatusAfterPaymentDecline.nonce + "&order_id=" + orderId,
                 method: 'GET',
                 dataType: 'json',
             });
-            if (errorEl) {
+            if (!isAPMPage && errorEl) {
                 errorEl.style.display = 'block';
             }
         });
