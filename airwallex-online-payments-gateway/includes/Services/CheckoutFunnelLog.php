@@ -76,7 +76,7 @@ class CheckoutFunnelLog {
 		if ( empty( $_POST['awx_session_id'] ) || ! is_string( $_POST['awx_session_id'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Missing
 			return '';
 		}
-		$raw = function_exists( 'wc_clean' ) ? wc_clean( wp_unslash( $_POST['awx_session_id'] ) ) : trim( $_POST['awx_session_id'] ); // phpcs:ignore WordPress.Security.NonceVerification.Missing,WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
+		$raw = function_exists( 'wc_clean' ) ? wc_clean( wp_unslash( $_POST['awx_session_id'] ) ) : trim( wp_unslash( $_POST['awx_session_id'] ) ); // phpcs:ignore WordPress.Security.NonceVerification.Missing,WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
 		return CheckoutFunnelEvent::normalizeSessionId( (string) $raw );
 	}
 

@@ -54,7 +54,7 @@ abstract class AirwallexWCBlockSupport extends AbstractPaymentMethodType {
 		wp_register_script(
 			'airwallex-wc-blocks-integration',
 			AIRWALLEX_PLUGIN_URL . '/build/airwallex-wc-blocks.min.js',
-			array('airwallex-common-js', 'wp-plugins'),
+			array('airwallex-common-js', 'wp-plugins', 'wp-element'),
 			AIRWALLEX_VERSION,
 			true
 		);
@@ -73,7 +73,7 @@ abstract class AirwallexWCBlockSupport extends AbstractPaymentMethodType {
 		wp_register_script(
 			'airwallex-wc-blocks-integration',
 			AIRWALLEX_PLUGIN_URL . '/build/airwallex-wc-blocks.min.js',
-			array(),
+			array( 'wp-element' ),
 			AIRWALLEX_VERSION,
 			true
 		);

@@ -1,5 +1,8 @@
 *** WooCommerce Airwallex Online Payments Gateway Changelog ***
 
+2026-11-16 - version 1.40.0
+* Patch - Stability improvements and code optimization
+
 2026-11-16 - version 1.39.0
 * Add – Connect and route payments to multiple Airwallex accounts
 

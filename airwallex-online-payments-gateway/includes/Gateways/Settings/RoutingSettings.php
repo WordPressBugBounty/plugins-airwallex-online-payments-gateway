@@ -97,7 +97,9 @@ class RoutingSettings extends AbstractAirwallexSettings {
 					'error',
 					sprintf(
 						RoutingRules::BASIS_CURRENCY === $basis
+							/* translators: %s: Invalid currency code submitted with a routing rule. */
 							? __( 'Routing was not saved. %s is not a valid currency code.', 'airwallex-online-payments-gateway' )
+							/* translators: %s: Invalid country code submitted with a routing rule. */
 							: __( 'Routing was not saved. %s is not a valid country code.', 'airwallex-online-payments-gateway' ),
 						$invalid
 					)

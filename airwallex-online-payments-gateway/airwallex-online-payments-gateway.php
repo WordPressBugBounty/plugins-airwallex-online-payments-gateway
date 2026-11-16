@@ -6,9 +6,8 @@
  * Author: Airwallex
  * Author URI: https://www.airwallex.com
  * License: GPLv3 or later
- * Version: 1.39.0
+ * Version: 1.40.0
  * Requires at least: 5.3
- * Tested up to: 7.1
  * Requires PHP: 7.4
  * WC requires at least: 3.0
  * WC tested up to: 11.2.0
@@ -29,7 +28,7 @@ require_once __DIR__ . '/vendor/autoload.php';
 /**
  * Required minimums and constants
  */
-define( 'AIRWALLEX_VERSION', '1.39.0' );
+define( 'AIRWALLEX_VERSION', '1.40.0' );
 define( 'AIRWALLEX_PLUGIN_URL', untrailingslashit( plugins_url( basename( plugin_dir_path( __FILE__ ) ), basename( __FILE__ ) ) ) );
 define( 'AIRWALLEX_PLUGIN_PATH', __DIR__ . '/' );
 define( 'AIRWALLEX_PLUGIN_NAME', 'airwallex-online-payments-gateway' );

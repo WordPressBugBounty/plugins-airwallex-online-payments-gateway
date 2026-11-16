@@ -3,7 +3,7 @@ Contributors: airwallex
 Tags: airwallex, payments, credit card, woocommerce, subscriptions
 Requires at least: 5.3
 Tested up to: 7.1
-Stable tag: 1.39.0
+Stable tag: 1.40.0
 Requires PHP: 7.4
 License: GPLv3
 License URI: https://www.gnu.org/licenses/gpl-3.0.html
@@ -68,6 +68,11 @@ The non-compressed javascript files can be found under the ```assets/js``` folde
 We use the [@wordpress/scripts](https://developer.wordpress.org/block-editor/reference-guides/packages/packages-scripts/) as our build tool.
 
 == Changelog ==
+
+= 1.40.0 =
+* Release Date - 16 Nov 2026 *
+
+* Patch - Stability improvements and code optimization
 
 = 1.39.0 =
 * Release Date - 16 Nov 2026 *

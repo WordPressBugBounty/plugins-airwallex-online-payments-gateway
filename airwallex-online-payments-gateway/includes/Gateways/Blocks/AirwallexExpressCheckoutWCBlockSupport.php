@@ -46,7 +46,7 @@ class AirwallexExpressCheckoutWCBlockSupport extends AirwallexWCBlockSupport {
 
 		$this->ensureScriptDependenciesRegistered();
 
-		$dependencies = (( function_exists('is_login') && is_login() ) || is_admin()) ? ['jquery'] : ['jquery', 'jquery-blockui', 'airwallex-common-js'];
+		$dependencies = (( function_exists('is_login') && is_login() ) || is_admin()) ? ['jquery', 'wp-element'] : ['jquery', 'jquery-blockui', 'airwallex-common-js', 'wp-element'];
 		wp_register_script(
 			'airwallex-wc-ec-blocks-integration',
 			AIRWALLEX_PLUGIN_URL . '/build/airwallex-wc-ec-blocks.min.js',
@@ -69,7 +69,7 @@ class AirwallexExpressCheckoutWCBlockSupport extends AirwallexWCBlockSupport {
 		wp_register_script(
 			'airwallex-wc-ec-blocks-integration',
 			AIRWALLEX_PLUGIN_URL . '/build/airwallex-wc-ec-blocks.min.js',
-			['jquery'],
+			['jquery', 'wp-element'],
 			AIRWALLEX_VERSION,
 			true
 		);
