@@ -2,6 +2,9 @@
 
 namespace Airwallex\Gateways;
 
+use Airwallex\Account\AccountRepository;
+use Airwallex\Account\ClientFactory;
+use Airwallex\Account\ConnectedAccount;
 use Airwallex\Gateways\Settings\AirwallexSettingsTrait;
 use Airwallex\Services\LogService;
 use Airwallex\Services\OrderService;
@@ -38,7 +41,7 @@ if ( class_exists( 'WFOCU_Gateway' ) ) {
         const AIRWALLEX_UPSELL_PAYMENT_INTENTS_META_KEY = '_tmp_airwallex_upsell_payment_intents';
         const AIRWALLEX_UPSELL_PAYMENT_INTENT_SNAPSHOTS_META_KEY = '_airwallex_upsell_payment_intent_snapshots';
         const AIRWALLEX_UPSELL_FUNNEL_SESSION_META_KEY = '_airwallex_upsell_funnel_session';
-        const AIRWALLEX_UPSELL_CONSUMED_PAYMENT_INTENTS_META_KEY = '_airwallex_upsell_consumed_payment_intents';
+        const AIRWALLEX_UPSELL_CONSUMED_PAYMENT_INTENTS_META_KEY = OrderService::META_KEY_UPSELL_CONSUMED_PAYMENT_INTENTS;
         const AIRWALLEX_UPSELL_PAY_BY_TOKEN_META_KEY = '_tmp_airwallex_pay_by_token';
         const AIRWALLEX_UPSELL_REQUIRES_CVC_META_KEY = '_tmp_airwallex_requires_cvc';
         const FKWCS_SOURCE_ID_META_KEY = '_fkwcs_source_id';
@@ -62,18 +65,39 @@ if ( class_exists( 'WFOCU_Gateway' ) ) {
             add_filter( 'wfocu_allow_ajax_actions_for_charge_setup', array( $this, 'allow_check_action' ) );
             add_action( 'wc_ajax_wfocu_front_handle_fkwcs_airwallex_payments', [ $this, 'process_client_payment' ] );
             add_action( 'wfocu_subscription_created_for_upsell', array( $this, 'save_airwallex_consent_to_subscription' ), 10, 3 );
+            add_action( 'wfocu_subscription_created_for_upsell', array( $this, 'rememberUpsellSubscriptionPrice' ), 100, 3 );
             add_action( 'wfocu_offer_accepted_and_processed', array( $this, 'rememberConsumedUpsellIntent' ), 0, 5 );
             add_action( 'woocommerce_api_' . self::THREEDS_RESULT_PAGE_ROUTE_SLUG, array( $this, 'threeDSReturnPage' ) );
         }
 
         public function save_airwallex_consent_to_subscription( $subscription, $key, $order ) {
             try {
-                $paymentIntentId = $order->get_meta( self::FKWCS_SOURCE_ID_META_KEY );
-                if (empty($paymentIntentId)) return;
+                $paymentIntentId = is_object( $order ) && method_exists( $order, 'get_meta' )
+                    ? (string) $order->get_meta( self::FKWCS_SOURCE_ID_META_KEY )
+                    : '';
+                if ( '' === $paymentIntentId && is_object( $order ) ) {
+                    $this->reloadOrderMeta( $order );
+                    $paymentIntentId = method_exists( $order, 'get_meta' )
+                        ? (string) $order->get_meta( self::FKWCS_SOURCE_ID_META_KEY )
+                        : '';
+                }
+                if ( '' === $paymentIntentId && class_exists( 'WFOCU_Core' ) && is_object( WFOCU_Core()->data ) && method_exists( WFOCU_Core()->data, 'get' ) ) {
+                    $paymentIntentId = (string) WFOCU_Core()->data->get( '_transaction_id' );
+                }
+                if ( '' === $paymentIntentId ) {
+                    return;
+                }
+                ClientFactory::forOrder( $order );
                 $paymentIntent = ( new RetrievePaymentIntent() )->setPaymentIntentId( $paymentIntentId )->send();
-                if ($paymentIntent->getPaymentConsentId()) {
+                if ( $paymentIntent->getPaymentConsentId() ) {
                     $subscription->update_meta_data( OrderService::META_KEY_AIRWALLEX_CUSTOMER_ID, $paymentIntent->getCustomerId() );
                     $subscription->update_meta_data( OrderService::META_KEY_AIRWALLEX_CONSENT_ID, $paymentIntent->getPaymentConsentId() );
+                    $accountId = is_object( $order ) && method_exists( $order, 'get_meta' )
+                        ? (string) $order->get_meta( ConnectedAccount::ORDER_META_ACCOUNT_ID )
+                        : '';
+                    if ( '' !== $accountId ) {
+                        $subscription->update_meta_data( ConnectedAccount::ORDER_META_ACCOUNT_ID, $accountId );
+                    }
                     $subscription->save_meta_data();
                 }
             } catch (Exception $e) {
@@ -87,6 +111,209 @@ if ( class_exists( 'WFOCU_Gateway' ) ) {
             }
         }
 
+        /**
+         * Runs after FunnelKit finishes creating the upsell subscription.
+         *
+         * @param mixed    $subscription
+         * @param mixed    $key
+         * @param WC_Order $order
+         */
+        public function rememberUpsellSubscriptionPrice( $subscription, $key, $order ) {
+            unset( $key );
+            $this->applyUpsellRecurringPrice( $subscription, $order );
+        }
+
+        /**
+         * FunnelKit creates the upsell subscription from the catalog product price.
+         * For a subscription whose price lives on the offer, that catalog price is 0,
+         * so the subscription and every renewal are 0 even though the offer charge was not.
+         * Write the offer line total onto any zero-priced subscription item.
+         *
+         * @param mixed    $subscription
+         * @param WC_Order $order
+         */
+        private function applyUpsellRecurringPrice( $subscription, $order ) {
+            if ( ! is_object( $subscription ) || ! method_exists( $subscription, 'get_items' ) || ! is_object( $order ) ) {
+                return;
+            }
+            $package = $this->upsellPackageForSubscription( $order );
+            if ( ! is_array( $package ) ) {
+                return;
+            }
+            $applied = array();
+            foreach ( $subscription->get_items() as $item ) {
+                if ( ! is_object( $item ) || ! method_exists( $item, 'get_total' ) || ! method_exists( $item, 'set_total' ) ) {
+                    continue;
+                }
+                if ( (float) $item->get_total() > 0 ) {
+                    continue;
+                }
+                $productId = 0;
+                if ( method_exists( $item, 'get_variation_id' ) && $item->get_variation_id() ) {
+                    $productId = (int) $item->get_variation_id();
+                } elseif ( method_exists( $item, 'get_product_id' ) ) {
+                    $productId = (int) $item->get_product_id();
+                }
+                $lineTotal = $this->upsellRecurringLineTotal( $package, $productId );
+                if ( $lineTotal <= 0 ) {
+                    continue;
+                }
+                $item->set_subtotal( $lineTotal );
+                $item->set_total( $lineTotal );
+                $item->save();
+                $applied[] = array( $item, $lineTotal );
+            }
+            if ( array() === $applied ) {
+                return;
+            }
+            if ( method_exists( $subscription, 'calculate_totals' ) ) {
+                $subscription->calculate_totals( false );
+            }
+            $total = 0.0;
+            foreach ( $applied as $row ) {
+                $item      = $row[0];
+                $lineTotal = $row[1];
+                if ( (float) $item->get_total() <= 0 ) {
+                    $item->set_subtotal( $lineTotal );
+                    $item->set_total( $lineTotal );
+                    $item->save();
+                }
+                $total += (float) $item->get_total();
+            }
+            if ( method_exists( $subscription, 'get_total' ) && (float) $subscription->get_total() <= 0 && method_exists( $subscription, 'set_total' ) ) {
+                $subscription->set_total( $total );
+            }
+            if ( method_exists( $subscription, 'save' ) ) {
+                $subscription->save();
+            }
+        }
+
+        private function upsellPackageForSubscription( $order ) {
+            if ( class_exists( 'WFOCU_Core' ) && is_object( WFOCU_Core()->data ) ) {
+                $package = WFOCU_Core()->data->get( '_upsell_package' );
+                if ( is_array( $package ) && ! empty( $package['products'] ) ) {
+                    return $package;
+                }
+            }
+            if ( ! is_object( $order ) || ! method_exists( $order, 'get_meta' ) ) {
+                return null;
+            }
+            $paymentIntentId = (string) $order->get_meta( self::FKWCS_SOURCE_ID_META_KEY );
+            $snapshot        = $this->getUpsellPaymentIntentSnapshot( $order, $paymentIntentId );
+            return ( is_array( $snapshot ) && isset( $snapshot['package'] ) && is_array( $snapshot['package'] ) ) ? $snapshot['package'] : null;
+        }
+
+        /**
+         * Offer line total for a subscription product. The stored total already includes quantity.
+         *
+         * @param array $package
+         * @param int   $productId
+         * @return float
+         */
+        private function upsellRecurringLineTotal( $package, $productId ) {
+            if ( ! is_array( $package ) || empty( $package['products'] ) || ! is_array( $package['products'] ) ) {
+                return 0.0;
+            }
+            $only = null;
+            foreach ( $package['products'] as $product ) {
+                if ( ! is_array( $product ) ) {
+                    continue;
+                }
+                $total = $product['args']['total'] ?? ( $product['price'] ?? 0 );
+                if ( ! is_numeric( $total ) || (float) $total <= 0 ) {
+                    continue;
+                }
+                if ( null === $only ) {
+                    $only = (float) $total;
+                }
+                if ( (int) $productId > 0 && (int) ( $product['id'] ?? 0 ) === (int) $productId ) {
+                    return (float) $total;
+                }
+            }
+            return 1 === count( $package['products'] ) && null !== $only ? $only : 0.0;
+        }
+
+        /**
+         * A browser accept loads these options during init. The succeeded webhook does not,
+         * and FunnelKit treats a missing order_behavior as a new order.
+         *
+         * @param WC_Order $order
+         * @param mixed    $offerId
+         */
+        private function loadUpsellFunnelOptions( $order, $offerId ) {
+            if ( ! class_exists( 'WFOCU_Core' ) ) {
+                return;
+            }
+            $funnel = WFOCU_Core();
+            if ( ! is_object( $funnel ) ) {
+                return;
+            }
+            if ( is_object( $funnel->funnels ) && method_exists( $funnel->funnels, 'setup_funnel_options' ) ) {
+                $funnelId = $this->upsellFunnelId( $order, $offerId );
+                if ( '' !== $funnelId ) {
+                    $funnel->funnels->setup_funnel_options( $funnelId );
+                }
+            }
+            if ( ! is_object( $funnel->data ) || ! method_exists( $funnel->data, 'get' ) || ! method_exists( $funnel->data, 'set' ) ) {
+                return;
+            }
+            if ( ! is_object( $funnel->data->get( '_current_offer' ) ) && is_object( $funnel->offers ) && method_exists( $funnel->offers, 'get_offer' ) ) {
+                $offerData = $funnel->offers->get_offer( $offerId );
+                if ( is_object( $offerData ) ) {
+                    $defaults            = method_exists( $funnel->offers, 'get_default_offer_setting' ) ? (array) $funnel->offers->get_default_offer_setting() : array();
+                    $offerSettings       = ( isset( $offerData->settings ) && is_object( $offerData->settings ) ) ? (array) $offerData->settings : array();
+                    $offerData->settings = (object) array_merge(
+                        array(
+                            'upsell_page_purchase_code' => '',
+                            'check_add_offer_purchase'  => false,
+                        ),
+                        $defaults,
+                        $offerSettings
+                    );
+                    $funnel->data->set( '_current_offer', $offerData );
+                }
+            }
+            if ( '' === (string) $funnel->data->get( '_current_offer_type' ) ) {
+                $offerType = ( is_object( $funnel->offers ) && method_exists( $funnel->offers, 'get_offer_attributes' ) )
+                    ? $funnel->offers->get_offer_attributes( (int) $offerId, 'type' )
+                    : '';
+                $funnel->data->set( '_current_offer_type', ! empty( $offerType ) ? $offerType : 'upsell' );
+            }
+            if ( '' === (string) $funnel->data->get( '_current_offer_type_index' ) ) {
+                $offerIndex = ( is_object( $funnel->offers ) && method_exists( $funnel->offers, 'get_offer_attributes' ) )
+                    ? $funnel->offers->get_offer_attributes( (int) $offerId, 'index' )
+                    : '';
+                $funnel->data->set( '_current_offer_type_index', '' !== (string) $offerIndex ? $offerIndex : 1 );
+            }
+        }
+
+        /**
+         * @param WC_Order $order
+         * @param mixed    $offerId
+         * @return string
+         */
+        private function upsellFunnelId( $order, $offerId ) {
+            $funnelId = '';
+            if ( class_exists( 'WFOCU_Core' ) && is_object( WFOCU_Core() ) && is_object( WFOCU_Core()->data ) && method_exists( WFOCU_Core()->data, 'get_funnel_id' ) ) {
+                $funnelId = WFOCU_Core()->data->get_funnel_id();
+            }
+            if ( $this->upsellFunnelIdIsEmpty( $funnelId ) && is_object( $order ) && method_exists( $order, 'get_meta' ) ) {
+                $funnelId = $order->get_meta( '_wfocu_funnel_id' );
+            }
+            if ( $this->upsellFunnelIdIsEmpty( $funnelId ) && class_exists( 'WFOCU_Core' ) && is_object( WFOCU_Core() ) && is_object( WFOCU_Core()->offers ) && method_exists( WFOCU_Core()->offers, 'get_parent_funnel' ) ) {
+                $funnelId = WFOCU_Core()->offers->get_parent_funnel( $offerId );
+            }
+            return $this->upsellFunnelIdIsEmpty( $funnelId ) ? '' : (string) $funnelId;
+        }
+
+        /**
+         * @param mixed $funnelId
+         * @return bool
+         */
+        private function upsellFunnelIdIsEmpty( $funnelId ) {
+            return ! is_scalar( $funnelId ) || '' === (string) $funnelId || '0' === (string) $funnelId;
+        }
+
         private function fulfillChargedUpsell( $order, $paymentIntent, $offerId ) {
             $paymentIntentId = (string) $paymentIntent->getId();
             if ( ! $this->upsellIntentMatches( $paymentIntent, $order, $offerId ) ) {
@@ -98,7 +325,7 @@ if ( class_exists( 'WFOCU_Gateway' ) ) {
             try {
                 $this->reloadOrderMeta( $order );
                 if ( $this->upsellPaymentIntentIsConsumed( $order, $paymentIntentId ) ) {
-                    return array( 'redirect_url' => '' );
+                    return array( 'redirect_url' => $this->consumedUpsellRedirectUrl( $order, $paymentIntentId ) );
                 }
                 $package = $this->bookablePackageFromSnapshot( $this->getUpsellPaymentIntentSnapshot( $order, $paymentIntentId ) );
                 if ( null === $package || ! class_exists( 'WFOCU_Core' ) || ! is_object( WFOCU_Core()->data ) || ! is_object( WFOCU_Core()->process_offer ) ) {
@@ -109,6 +336,13 @@ if ( class_exists( 'WFOCU_Gateway' ) ) {
                 $order->update_meta_data( self::FKWCS_SOURCE_ID_META_KEY, $paymentIntentId );
                 $order->set_payment_method( self::GATEWAY_ID );
                 $order->save();
+                if ( method_exists( WFOCU_Core()->data, 'get' ) ) {
+                    $sessionOrder = WFOCU_Core()->data->get( 'porder', false, '_orders' );
+                    if ( is_object( $sessionOrder ) && $sessionOrder !== $order && method_exists( $sessionOrder, 'update_meta_data' ) ) {
+                        $sessionOrder->update_meta_data( self::FKWCS_SOURCE_ID_META_KEY, $paymentIntentId );
+                    }
+                }
+                $this->loadUpsellFunnelOptions( $order, $offerId );
                 $this->fulfillingOrderId = (string) $order->get_id();
                 try {
                     $result = WFOCU_Core()->process_offer->_handle_upsell_charge( true );
@@ -119,11 +353,14 @@ if ( class_exists( 'WFOCU_Gateway' ) ) {
                 if ( ! $this->upsellPaymentIntentIsConsumed( $order, $paymentIntentId ) ) {
                     return false;
                 }
+                if ( is_array( $result ) && ! empty( $result['redirect_url'] ) && is_string( $result['redirect_url'] ) ) {
+                    $this->rememberUpsellRedirectUrl( $order, $paymentIntentId, $result['redirect_url'] );
+                }
                 return is_array( $result ) ? $result : array();
             } catch ( Exception $e ) {
                 $this->reloadOrderMeta( $order );
                 if ( $this->upsellPaymentIntentIsConsumed( $order, $paymentIntentId ) ) {
-                    return array( 'redirect_url' => '' );
+                    return array( 'redirect_url' => $this->consumedUpsellRedirectUrl( $order, $paymentIntentId ) );
                 }
                 LogService::getInstance()->error( 'Upsell fulfillment failed for intent ' . $paymentIntentId . ': ' . $e->getMessage() );
                 return false;
@@ -169,11 +406,24 @@ if ( class_exists( 'WFOCU_Gateway' ) ) {
         }
 
         public function process_refund_offer( $order ) {
+            ClientFactory::forOrder( $order );
             $refundData = wc_clean( $_POST );  // phpcs:ignore WordPress.Security.NonceVerification.Missing
 
             $txnId        = $refundData['txn_id'] ?? '';
             $amt          = $refundData['amt'] ?? '';
             $refundReason = $refundData['refund_reason'] ?? '';
+
+            // The refund screen only proves the caller may refund THIS order.
+            // txn_id and amt arrive from the request, so without checking them
+            // against what this order actually charged, any intent could be
+            // refunded for any amount.
+            if ( ! $this->upsellRefundIsForOrder( $order, $txnId, $amt ) ) {
+                LogService::getInstance()->error(
+                    'FunnelKit Upsell refund rejected: payment intent does not belong to this order or the amount exceeds what it charged.',
+                    array( 'orderId' => $order->get_id() )
+                );
+                return false;
+            }
             try {
                 /** @var StructRefund $refund */
                 $refund = (new CreateRefund())->setPaymentIntentId($txnId)->setAmount($amt)->setReason($refundReason)->send();
@@ -184,11 +434,68 @@ if ( class_exists( 'WFOCU_Gateway' ) ) {
             }
         }
 
+        /**
+         * Whether a refund of $amount against $paymentIntentId is something this
+         * order actually paid for.
+         *
+         * The intent has to be one this order recorded - an upsell intent from
+         * rememberUpsellPaymentIntent(), or the order's own payment intent - and
+         * the amount has to be within what that intent charged. Partial refunds
+         * are allowed, refunding more than was taken is not.
+         *
+         * @param WC_Order $order
+         * @param string   $paymentIntentId
+         * @param mixed    $amount
+         * @return bool
+         */
+        private function upsellRefundIsForOrder( $order, $paymentIntentId, $amount ) {
+            $paymentIntentId = (string) $paymentIntentId;
+            if ( '' === $paymentIntentId || ! is_numeric( $amount ) || (float) $amount <= 0 ) {
+                return false;
+            }
+
+            $snapshot = $this->getUpsellPaymentIntentSnapshot( $order, $paymentIntentId );
+            if ( null !== $snapshot
+                && in_array( $paymentIntentId, array_map( 'strval', $this->getUpsellPaymentIntentIds( $order ) ), true ) ) {
+                return $this->refundAmountWithinCharge( $amount, $snapshot['amount'], $snapshot['currency'] );
+            }
+
+            // The offer refund screen can also be pointed at the intent that paid
+            // for the order itself.
+            $orderIntentId = (string) $order->get_transaction_id();
+            if ( '' === $orderIntentId ) {
+                $orderIntentId = (string) $order->get_meta( OrderService::META_KEY_INTENT_ID );
+            }
+            if ( '' !== $orderIntentId && hash_equals( $orderIntentId, $paymentIntentId ) ) {
+                return $this->refundAmountWithinCharge( $amount, $order->get_total(), $order->get_currency() );
+            }
+
+            return false;
+        }
+
+        /**
+         * Whether $amount is no more than the $charged amount in $currency.
+         *
+         * @param mixed  $amount
+         * @param mixed  $charged
+         * @param string $currency
+         * @return bool
+         */
+        private function refundAmountWithinCharge( $amount, $charged, $currency ) {
+            if ( ! is_numeric( $charged ) ) {
+                return false;
+            }
+            // Equality is checked at the currency's precision so a value that only
+            // differs by float noise still counts as the full amount.
+            return Util::amountsEqualAtCurrencyPrecision( $amount, $charged, $currency )
+                || (float) $amount < (float) $charged;
+        }
+
         public function process_client_payment() {
             check_ajax_referer( 'wfocu_front_charge', 'nonce' );
             $order = WFOCU_Core()->data->get_parent_order();
             if ( ! $order || ! $this->acquireUpsellAcceptLock( $order->get_id() ) ) {
-                wp_send_json( array( 'result' => 'error' ) );
+                wp_send_json( array( 'result' => 'error', 'data' => array( 'redirect_url' => '' ) ) );
                 return;
             }
             $this->lockedOrderId = (string) $order->get_id();
@@ -206,28 +513,32 @@ if ( class_exists( 'WFOCU_Gateway' ) ) {
 
         private function processLockedClientPayment() {
 
-            $currentOffer     = WFOCU_Core()->data->get( 'current_offer' );
-            $currentOfferMeta = WFOCU_Core()->offers->get_offer_meta( $currentOffer );
-            WFOCU_Core()->data->set( '_offer_result', true );
-            $postedData = WFOCU_Core()->process_offer->parse_posted_data( $_POST ); // phpcs:ignore WordPress.Security.NonceVerification.Missing
-
-            if ( false === WFOCU_AJAX_Controller::validate_charge_request( $postedData ) ) {
-                return array( 'result' => 'error' );
+            $parentOrder = WFOCU_Core()->data->get_parent_order();
+            if ( $parentOrder ) {
+                ClientFactory::forOrder( $parentOrder );
             }
 
-            WFOCU_Core()->process_offer->execute( $currentOfferMeta );
+            $currentOffer = WFOCU_Core()->data->get( 'current_offer' );
+            WFOCU_Core()->data->set( '_offer_result', true );
 
-            $parentOrder = WFOCU_Core()->data->get_parent_order();
-
-            $airwallexCustomerId = OrderService::getInstance()->getAirwallexCustomerId( get_current_user_id() );
-
-            $upsellPackage = WFOCU_Core()->data->get( '_upsell_package' );
-
-            $paymentIntentId = $_POST['payment_intent_id'] ?? null;
-            if ( array_key_exists( 'payment_intent_id', $_POST ) && ( ! is_string( $paymentIntentId ) || '' === $paymentIntentId ) ) {
-                return array( 'result' => 'error' );
+            // Nonce wfocu_front_charge is checked in process_client_payment() before this private method runs.
+            // phpcs:ignore WordPress.Security.NonceVerification.Missing
+            $hasPaymentIntentId = array_key_exists( 'payment_intent_id', $_POST );
+            // phpcs:ignore WordPress.Security.NonceVerification.Missing -- Same nonce as above. sanitize_text_field() rejects a non-string by returning ''.
+            $paymentIntentId = $hasPaymentIntentId ? sanitize_text_field( wp_unslash( $_POST['payment_intent_id'] ) ) : null;
+            if ( $hasPaymentIntentId && '' === $paymentIntentId ) {
+                return array( 'result' => 'error', 'data' => array( 'redirect_url' => '' ) );
             }
             if ( is_string( $paymentIntentId ) && '' !== $paymentIntentId ) {
+                $snapshot = $parentOrder ? $this->getUpsellPaymentIntentSnapshot( $parentOrder, $paymentIntentId ) : null;
+                if ( is_array( $snapshot ) && ! empty( $snapshot['offer_id'] )
+                    && ( $this->upsellFunnelIdIsEmpty( $currentOffer ) || $this->upsellPaymentIntentIsConsumed( $parentOrder, $paymentIntentId ) ) ) {
+                    $currentOffer = $snapshot['offer_id'];
+                }
+                $snapshotPackage = $this->bookablePackageFromSnapshot( $snapshot );
+                if ( null !== $snapshotPackage ) {
+                    WFOCU_Core()->data->set( '_upsell_package', $snapshotPackage );
+                }
                 try {
                     $paymentIntent = (new RetrievePaymentIntent())->setPaymentIntentId($paymentIntentId)->send();
                 } catch (Exception $e) {
@@ -241,7 +552,9 @@ if ( class_exists( 'WFOCU_Gateway' ) ) {
                     );
                 }
 
-                if (( $_POST['is_3ds_cancelled'] ?? '' ) === 'true') {
+                // phpcs:ignore WordPress.Security.NonceVerification.Missing -- Nonce wfocu_front_charge is checked in process_client_payment() before this private method runs.
+                $is3dsCancelled = isset( $_POST['is_3ds_cancelled'] ) ? sanitize_text_field( wp_unslash( $_POST['is_3ds_cancelled'] ) ) : '';
+                if ( 'true' === $is3dsCancelled ) {
                     if ( ! $this->upsellIntentMatches( $paymentIntent, $parentOrder, $currentOffer ) ) {
                         $logMessage = 'Rejected 3DS cancellation for an intent that is not this upsell.';
                         LogService::getInstance()->error( $logMessage );
@@ -286,11 +599,36 @@ if ( class_exists( 'WFOCU_Gateway' ) ) {
                             'next_action'           => $paymentIntent->getNextAction(),
                             'data'                  => $data
                     );
-                    return;
                 }
 
                 return $this->paymentIntentResponse( $paymentIntent, $parentOrder, $currentOffer );
             }
+
+            $currentOfferMeta = WFOCU_Core()->offers->get_offer_meta( $currentOffer );
+            $postedData       = WFOCU_Core()->process_offer->parse_posted_data( $_POST ); // phpcs:ignore WordPress.Security.NonceVerification.Missing
+
+            if ( false === WFOCU_AJAX_Controller::validate_charge_request( $postedData ) ) {
+                return array( 'result' => 'error', 'data' => array( 'redirect_url' => '' ) );
+            }
+
+            WFOCU_Core()->process_offer->execute( $currentOfferMeta );
+
+            // The upsell is charged on the parent order's account, so the
+            // customer must come from that account rather than from whichever
+            // account happens to be active when there is no parent order.
+            $currentUserId          = get_current_user_id();
+            $storedParentCustomerId = $parentOrder
+                ? (string) $parentOrder->get_meta( OrderService::META_KEY_AIRWALLEX_CUSTOMER_ID, true )
+                : '';
+            if ( $currentUserId > 0 && ( ! $parentOrder || (int) $parentOrder->get_customer_id( '' ) === $currentUserId ) ) {
+                $airwallexCustomerId = $parentOrder
+                    ? OrderService::getInstance()->getAirwallexCustomerIdForOrder( $currentUserId, $parentOrder )
+                    : OrderService::getInstance()->getAirwallexCustomerId( $currentUserId );
+            } else {
+                $airwallexCustomerId = $storedParentCustomerId;
+            }
+
+            $upsellPackage = WFOCU_Core()->data->get( '_upsell_package' );
 
             $upsellPackage = $this->packagePricedFromOffer( $upsellPackage, $currentOfferMeta, $parentOrder );
             if ( null === $upsellPackage ) {
@@ -310,7 +648,7 @@ if ( class_exists( 'WFOCU_Gateway' ) ) {
             $packageHash = hash( 'sha256', wp_json_encode( $this->upsellPackageToStore( $upsellPackage ) ) );
             $attempt = $attempts[$attemptKey] ?? null;
             if ( is_array( $attempt ) && ( $attempt['package_hash'] ?? '' ) !== $packageHash ) {
-                return array( 'result' => 'error' );
+                return array( 'result' => 'error', 'data' => array( 'redirect_url' => '' ) );
             }
             if ( ! is_array( $attempt ) ) {
                 foreach ( $this->getUpsellPaymentIntentIds( $parentOrder ) as $recordedId ) {
@@ -322,7 +660,7 @@ if ( class_exists( 'WFOCU_Gateway' ) ) {
                         );
                     }
                 }
-                $attempt = array( 'create_request_id' => wp_generate_uuid4(), 'confirm_request_id' => wp_generate_uuid4(), 'package_hash' => $packageHash );
+                $attempt = array( 'create_request_id' => Util::generateUuidV4(), 'confirm_request_id' => Util::generateUuidV4(), 'package_hash' => $packageHash );
                 $attempts[$attemptKey] = $attempt;
                 $parentOrder->update_meta_data( self::AIRWALLEX_UPSELL_ATTEMPTS_META_KEY, wp_json_encode( $attempts ) );
                 $parentOrder->save_meta_data();
@@ -330,14 +668,14 @@ if ( class_exists( 'WFOCU_Gateway' ) ) {
             if ( ! empty( $attempt['intent_id'] ) ) {
                 $existingIntent = ( new RetrievePaymentIntent() )->setPaymentIntentId( $attempt['intent_id'] )->send();
                 if ( ! $this->upsellIntentMatches( $existingIntent, $parentOrder, $currentOffer ) ) {
-                    return array( 'result' => 'error' );
+                    return array( 'result' => 'error', 'data' => array( 'redirect_url' => '' ) );
                 }
                 if ( ! in_array( $existingIntent->getStatus(), array( StructPaymentIntent::STATUS_CREATED, StructPaymentIntent::STATUS_REQUIRES_PAYMENT_METHOD ), true ) ) {
                     return $this->paymentIntentResponse( $existingIntent, $parentOrder, $currentOffer );
                 }
             }
             if ( ! $this->has_token( $parentOrder ) ) {
-                return array( 'result' => 'error' );
+                return array( 'result' => 'error', 'data' => array( 'redirect_url' => '' ) );
             }
 
 
@@ -443,14 +781,17 @@ if ( class_exists( 'WFOCU_Gateway' ) ) {
             $attempts[$attemptKey] = $attempt;
             $parentOrder->update_meta_data( self::AIRWALLEX_UPSELL_ATTEMPTS_META_KEY, wp_json_encode( $attempts ) );
             $parentOrder->save_meta_data();
-            $tokenId = $parentOrder->get_meta( self::AIRWALLEX_UPSELL_PAY_BY_TOKEN_META_KEY, true );
-            
+            $tokenId          = $parentOrder->get_meta( self::AIRWALLEX_UPSELL_PAY_BY_TOKEN_META_KEY, true );
+            $paymentConsentId = '';
             if ( ! empty( $tokenId ) ) {
                 $token = \WC_Payment_Tokens::get( $tokenId );
-                $paymentConsentId = $token->get_token();
-            } else if ($parentOrder->get_meta( OrderService::META_KEY_AIRWALLEX_CONSENT_ID, true )) {
-                $paymentConsentId = $parentOrder->get_meta( OrderService::META_KEY_AIRWALLEX_CONSENT_ID, true );
-            } else {
+                if ( $this->isValidUpsellTokenForOrder( $token, $parentOrder ) && is_callable( array( $token, 'get_token' ) ) ) {
+                    $paymentConsentId = (string) $token->get_token();
+                }
+            } elseif ( $parentOrder->get_meta( OrderService::META_KEY_AIRWALLEX_CONSENT_ID, true ) ) {
+                $paymentConsentId = (string) $parentOrder->get_meta( OrderService::META_KEY_AIRWALLEX_CONSENT_ID, true );
+            }
+            if ( '' === $paymentConsentId ) {
                 $log = "Missing both payment consent and token. At least one is required.";
                 return $this->upsellErrorResponse(
                     $parentOrder,
@@ -516,15 +857,19 @@ if ( class_exists( 'WFOCU_Gateway' ) ) {
             $funnel     = WFOCU_Core();
             $sessionKey = (string) $order->get_meta( self::AIRWALLEX_UPSELL_FUNNEL_SESSION_META_KEY, true );
             if ( '' === $sessionKey || ! is_object( $funnel ) || ! is_object( $funnel->data ) || ! method_exists( $funnel->data, 'load_funnel_from_session' ) ) {
-                throw new Exception( 'Upsell webhook could not restore the funnel session for intent ' . $paymentIntentId );
+                throw new Exception( esc_html( 'Upsell webhook could not restore the funnel session for intent ' . $paymentIntentId ) );
             }
             $funnel->data->transient_key = $sessionKey;
             $funnel->data->load_funnel_from_session();
             if ( (string) $funnel->data->get( 'current_offer' ) !== (string) $snapshot['offer_id'] ) {
-                throw new Exception( 'Upsell webhook could not match the offer for intent ' . $paymentIntentId );
+                $this->reloadOrderMeta( $order );
+                if ( $this->upsellPaymentIntentIsConsumed( $order, $paymentIntentId ) ) {
+                    return;
+                }
+                throw new Exception( esc_html( 'Upsell webhook could not match the offer for intent ' . $paymentIntentId ) );
             }
             if ( false === $this->fulfillChargedUpsell( $order, $paymentIntent, $snapshot['offer_id'] ) && ! $this->upsellPaymentIntentIsConsumed( $order, $paymentIntentId ) ) {
-                throw new Exception( 'Could not record upsell intent ' . $paymentIntentId );
+                throw new Exception( esc_html( 'Could not record upsell intent ' . $paymentIntentId ) );
             }
         }
 
@@ -601,16 +946,71 @@ if ( class_exists( 'WFOCU_Gateway' ) ) {
             return $actions;
         }
 
+        /**
+         * Validate that a saved payment token belongs to the current logged-in
+         * shopper, that the order itself belongs to that shopper, and that the
+         * token was issued on the same Airwallex account that processed the order.
+         *
+         * @param mixed    $token
+         * @param WC_Order $order
+         * @return bool
+         */
+        private function isValidUpsellTokenForOrder( $token, $order ) {
+            if ( ! is_object( $token ) || ! is_object( $order ) ) {
+                return false;
+            }
+            if ( ! is_callable( array( $token, 'get_gateway_id' ) ) || Card::GATEWAY_ID !== $token->get_gateway_id() ) {
+                return false;
+            }
+            $currentUserId = get_current_user_id();
+            $tokenUserId   = is_callable( array( $token, 'get_user_id' ) ) ? (int) $token->get_user_id( '' ) : 0;
+            $orderUserId   = is_callable( array( $order, 'get_customer_id' ) ) ? (int) $order->get_customer_id( '' ) : 0;
+            if ( $currentUserId <= 0 || $tokenUserId !== $currentUserId || $orderUserId !== $currentUserId ) {
+                return false;
+            }
+
+            return $this->tokenBelongsToOrderAccount( $token, $order );
+        }
+
+        private function tokenBelongsToOrderAccount( $token, $order ) {
+            try {
+                $repository   = new AccountRepository();
+                $orderAccount = $repository->getForOrder( $order );
+            } catch ( Exception $e ) {
+                return false;
+            }
+            if ( ! $orderAccount instanceof ConnectedAccount || '' === $orderAccount->getAccountId() ) {
+                return true;
+            }
+            $detail = is_callable( array( $token, 'get_meta' ) )
+                ? $token->get_meta( Card::TOKEN_META_KEY_CONSENT_DETAIL )
+                : null;
+            if ( ! is_array( $detail ) && function_exists( 'get_metadata' ) && is_callable( array( $token, 'get_id' ) ) ) {
+                $detail = get_metadata( 'payment_token', $token->get_id(), Card::TOKEN_META_KEY_CONSENT_DETAIL, true );
+            }
+            $tokenAccountId = '';
+            if ( is_array( $detail ) && ! empty( $detail[ ConnectedAccount::TOKEN_META_ACCOUNT_ID ] ) ) {
+                $tokenAccountId = (string) $detail[ ConnectedAccount::TOKEN_META_ACCOUNT_ID ];
+            }
+            if ( '' === $tokenAccountId ) {
+                $tokenAccountId = (string) $repository->getDefaultAccountId();
+            }
+            if ( '' === $tokenAccountId ) {
+                return true;
+            }
+            return $tokenAccountId === $orderAccount->getAccountId();
+        }
+
         public function has_token( $order ) {
             if ( $this->fulfillingOrderId === (string) $order->get_id() ) {
                 return true;
             }
-            // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Token id is cast to int and validated against the current user / gateway below.
+            // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Token id is cast to int and validated against the current user / order owner / account below.
             if ( ! empty( $_GET['token_id'] ) ) {
-                // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Token id is cast to int and validated against the current user / gateway below.
+                // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Token id is cast to int and validated against the current user / order owner / account below.
                 $tokenIdFromRequest = intval( $_GET['token_id'] );
                 $token              = \WC_Payment_Tokens::get( $tokenIdFromRequest );
-                if ( $token && $token->get_user_id() === get_current_user_id() && $token->get_gateway_id() === Card::GATEWAY_ID) {
+                if ( $this->isValidUpsellTokenForOrder( $token, $order ) ) {
                     $order->update_meta_data( self::AIRWALLEX_UPSELL_PAY_BY_TOKEN_META_KEY, $tokenIdFromRequest );
                     $order->save_meta_data();
                 }
@@ -619,6 +1019,7 @@ if ( class_exists( 'WFOCU_Gateway' ) ) {
             if (empty($paymentIntentId)) {
                 return false;
             }
+            ClientFactory::forOrder( $order );
             try {
                 /** @var StructPaymentIntent $paymentIntent */
                 $paymentIntent = ( new RetrievePaymentIntent() )->setPaymentIntentId( $paymentIntentId )->send();
@@ -733,13 +1134,14 @@ if ( class_exists( 'WFOCU_Gateway' ) ) {
                             let action = $.post(wfocu_vars.wc_ajax_url.toString().replace('%%endpoint%%', 'wfocu_front_handle_fkwcs_airwallex_payments'), postData);
 
                             action.done(function (processPaymentResponse) {
+                                var redirectUrl = (processPaymentResponse && processPaymentResponse.data && processPaymentResponse.data.redirect_url) || wfocu_vars.order_received_url;
                                 if (processPaymentResponse.result === 'error') {
                                     Bucket.swal.show({
                                         'text': wfocu_vars.messages.offer_msg_pop_failure,
                                         'type': 'warning'
                                     });
                                     setTimeout(()=>{
-                                        window.location = processPaymentResponse.data.redirect_url || wfocu_vars.order_received_url;
+                                        window.location = redirectUrl;
                                     }, 2500)
                                     return;
                                 }
@@ -749,7 +1151,7 @@ if ( class_exists( 'WFOCU_Gateway' ) ) {
                                         'type': 'success'
                                     });
                                     setTimeout(()=>{
-                                        window.location = processPaymentResponse.data.redirect_url || wfocu_vars.order_received_url;
+                                        window.location = redirectUrl;
                                     }, 2500)
                                     return;
                                 }
@@ -794,12 +1196,13 @@ if ( class_exists( 'WFOCU_Gateway' ) ) {
 										let action = $.post(wfocu_vars.wc_ajax_url.toString().replace('%%endpoint%%', 'wfocu_front_handle_fkwcs_airwallex_payments'), postDataWithPaymentIntentId);
 										action.done(function (processPaymentResponse) {
 											var paid = processPaymentResponse.result !== 'error' && processPaymentResponse.payment_intent_status === 'SUCCEEDED';
+											var cancelRedirectUrl = (processPaymentResponse && processPaymentResponse.data && processPaymentResponse.data.redirect_url) || wfocu_vars.order_received_url;
 											Bucket.swal.show({
 												'text': paid ? wfocu_vars.messages.offer_success_message_pop : wfocu_vars.messages.offer_msg_pop_failure,
 												'type': paid ? 'success' : 'warning'
 											});
 											setTimeout(function () {
-												window.location = processPaymentResponse.data.redirect_url || wfocu_vars.order_received_url;
+												window.location = cancelRedirectUrl;
 											}, 1500);
 										});
                                     }
@@ -820,7 +1223,7 @@ if ( class_exists( 'WFOCU_Gateway' ) ) {
                                         'type': 'warning'
                                     });
                                     setTimeout(()=>{
-                                        window.location = processPaymentResponse.data.redirect_url || wfocu_vars.order_received_url;
+                                        window.location = redirectUrl;
                                     }, 2500)
                                 }
 
@@ -839,6 +1242,7 @@ if ( class_exists( 'WFOCU_Gateway' ) ) {
                                         });
                                         let action = $.post(wfocu_vars.wc_ajax_url.toString().replace('%%endpoint%%', 'wfocu_front_handle_fkwcs_airwallex_payments'), postDataWithPaymentIntentId);
                                         action.done(function (processPaymentResponse) {
+                                            var threeDSRedirectUrl = (processPaymentResponse && processPaymentResponse.data && processPaymentResponse.data.redirect_url) || wfocu_vars.order_received_url;
                                             if (processPaymentResponse.result === 'error' || processPaymentResponse.payment_intent_status !== 'SUCCEEDED') {
                                                 Bucket.swal.show({
                                                     'text': wfocu_vars.messages.offer_msg_pop_failure,
@@ -846,7 +1250,7 @@ if ( class_exists( 'WFOCU_Gateway' ) ) {
                                                 });
                                                 iframeContainer.remove();
                                                 setTimeout(function () {
-                                                    window.location = processPaymentResponse.data.redirect_url || wfocu_vars.order_received_url;
+                                                    window.location = threeDSRedirectUrl;
                                                 }, 1500);
                                                 return;
                                             }
@@ -857,7 +1261,7 @@ if ( class_exists( 'WFOCU_Gateway' ) ) {
                                             iframeContainer.remove();
 
                                             setTimeout(function () {
-                                                window.location = processPaymentResponse.data.redirect_url || wfocu_vars.order_received_url;
+                                                window.location = threeDSRedirectUrl;
                                             }, 1500);
                                         });
                                     }

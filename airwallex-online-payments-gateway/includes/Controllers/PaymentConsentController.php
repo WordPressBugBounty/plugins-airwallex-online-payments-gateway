@@ -6,6 +6,8 @@ if (!defined('ABSPATH')) {
 	exit;
 }
 
+use Airwallex\Account\ClientFactory;
+use Airwallex\Account\ConnectedAccount;
 use Airwallex\Gateways\AirwallexGatewayTrait;
 use Airwallex\Services\OrderService;
 use Airwallex\Gateways\Card;
@@ -44,12 +46,24 @@ class PaymentConsentController {
 			$paged++;
 
 			foreach ($subscriptions as $subscription) {
-				$wpUserId = $subscription->get_user_id();
+				$wpUserId = (int) $subscription->get_customer_id( '' );
 				$airwallexCustomerId = $subscription->get_meta( OrderService::META_KEY_AIRWALLEX_CUSTOMER_ID, true );
-				if (empty($airwallexCustomerId)) continue;
-				$doneKey = "$wpUserId-$airwallexCustomerId";
+				if ($wpUserId <= 0 || empty($airwallexCustomerId)) continue;
+				// The consents belong to the subscription's account, so the
+				// listing has to run there. The same customer id can exist on
+				// more than one account, so the account is part of the key too.
+				$account   = $this->subscriptionAccount( $subscription );
+				$accountId = $account instanceof ConnectedAccount ? $account->getAccountId() : '';
+				$doneKey   = "$wpUserId-$airwallexCustomerId-$accountId";
 				if (isset($done[$doneKey])) continue;
-				Card::getInstance()->syncSaveCards($airwallexCustomerId, $wpUserId);
+				$sync = function () use ($airwallexCustomerId, $wpUserId) {
+					Card::getInstance()->syncSaveCards($airwallexCustomerId, $wpUserId);
+				};
+				if ($account instanceof ConnectedAccount) {
+					ClientFactory::withAccount($account, $sync);
+				} else {
+					$sync();
+				}
 				$done[$doneKey] = true;
 			}
 		}

@@ -39,6 +39,7 @@ class AirwallexMainWCBlockSupport extends AirwallexWCBlockSupport {
 	}
 
 	public function getActivePaymentLogos() {
+		$this->gateway->bindPreviewAccount();
 		$logos       = $this->gateway->getPaymentLogos();
 		$chosenLogos = $this->gateway->get_option( 'icons' );
 		if ( empty( $chosenLogos ) || ! is_array( $chosenLogos ) ) {

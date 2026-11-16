@@ -2,6 +2,8 @@
 
 namespace Airwallex\Struct;
 
+use Airwallex\Services\OrderService;
+
 class PaymentIntent extends AbstractBase {
 
 	const STATUS_REQUIRES_CAPTURE         = 'REQUIRES_CAPTURE';
@@ -635,29 +637,7 @@ class PaymentIntent extends AbstractBase {
 	 * @return string The formatted HTML string containing the AVS result.
 	 */
 	public function getCardAVSResult() {
-		$additionalInfo = [
-			'avs_check' => isset($this->latestPaymentAttempt['authentication_data']['avs_result']) ? $this->latestPaymentAttempt['authentication_data']['avs_result'] : '',
-			'brand' => isset($this->latestPaymentAttempt['payment_method']['card']['brand']) ? $this->latestPaymentAttempt['payment_method']['card']['brand'] : '',
-			'last4' => isset($this->latestPaymentAttempt['payment_method']['card']['last4']) ? $this->latestPaymentAttempt['payment_method']['card']['last4'] : '',
-			'cvc_check' => isset($this->latestPaymentAttempt['authentication_data']['cvc_result']) ? $this->latestPaymentAttempt['authentication_data']['cvc_result'] : '',
-		];
-
-		$orderNote = sprintf(
-			'<p>%1$s</p>
-			<ul>
-				<li>%2$s</li>
-				<li>%3$s</li>
-				<li>%4$s</li>
-				<li>%5$s</li>
-			</ul>',
-			__('Address Verification Result', 'airwallex-online-payments-gateway'),
-			__('AVS:', 'airwallex-online-payments-gateway') . ' ' . esc_html($additionalInfo['avs_check']),
-			__('Card Brand:', 'airwallex-online-payments-gateway') . ' ' . esc_html(strtoupper($additionalInfo['brand'])),
-			__('Card Last Digits:', 'airwallex-online-payments-gateway') . ' ' . esc_html($additionalInfo['last4']),
-			__('CVC:', 'airwallex-online-payments-gateway') . ' ' . esc_html($additionalInfo['cvc_check'])
-		);
-
-		return $orderNote;
+		return OrderService::getInstance()->getCardAVSResult( $this );
 	}
 
 	/**
@@ -666,32 +646,6 @@ class PaymentIntent extends AbstractBase {
 	 * @return string The formatted HTML string containing the 3DS authentication data.
 	 */
 	public function getThreeDSAuthenticationData() {
-		$authData = [
-			'threeDS_triggered' => !empty($this->latestPaymentAttempt['authentication_data']['ds_data']['version']) ? true : false,
-			"frictionless" => isset($this->latestPaymentAttempt['authentication_data']['ds_data']['frictionless']) ? $this->latestPaymentAttempt['authentication_data']['ds_data']['frictionless'] : '',
-			'authenticated' => isset($this->latestPaymentAttempt['authentication_data']['ds_data']['pa_res_status']) ? $this->latestPaymentAttempt['authentication_data']['ds_data']['pa_res_status'] : '',
-		];
-
-		$orderNote = $authData['threeDS_triggered'] ? sprintf(
-			'<p>%1$s</p>
-			<ul>
-				<li>%2$s</li>
-				<li>%3$s</li>
-				<li>%4$s</li>
-			</ul>',
-			__('3D Secure Data', 'airwallex-online-payments-gateway'),
-			__('Triggered:', 'airwallex-online-payments-gateway') . ' ' . __('Y - Triggered', 'airwallex-online-payments-gateway'),
-			__('Frictionless:', 'airwallex-online-payments-gateway') . ' ' . (isset(self::THREE_DS_FRICTIONLESS_MAP[$authData['frictionless']]) ? self::THREE_DS_FRICTIONLESS_MAP[$authData['frictionless']] : $authData['frictionless']),
-			__('Authenticated:', 'airwallex-online-payments-gateway') . ' ' . (isset(self::THREE_DS_AUTHENTICATED_MAP[$authData['authenticated']]) ? self::THREE_DS_AUTHENTICATED_MAP[$authData['authenticated']] : $authData['authenticated'])
-		) : sprintf(
-			'<p>%1$s</p>
-			<ul>
-				<li>%2$s</li>
-			</ul>',
-			__('3D Secure Data', 'airwallex-online-payments-gateway'),
-			__('Triggered:', 'airwallex-online-payments-gateway') . ' ' . __('N - Not Triggered', 'airwallex-online-payments-gateway')
-		);
-
-		return $orderNote;
+		return OrderService::getInstance()->getThreeDSAuthenticationData( $this );
 	}
 }

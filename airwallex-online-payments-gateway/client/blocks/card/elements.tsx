@@ -10,7 +10,9 @@ import type { InitOptions, InputStyle } from 'airwallex-payment-elements';
 import { __ } from '@wordpress/i18n';
 import { getCardHolderName, getBillingInformation, type BillingData } from '../utils';
 import { updateOrderStatusAfterPaymentDecline } from '../api';
+import { getSessionId, logBrowserConfirm, logFailure, newSession, track, trackMethodSelected, trackRendered, EVENTS } from '../../../assets/js/checkout-funnel';
 import type { PaymentMethodComponentProps } from '../../types/blocks';
+import { fieldErrorMessage, readCardFieldDetail, readCompletedFlag, type CardFieldDetail, type CardFieldState } from './card-field';
 
 /**
  * Minimal shape of the Airwallex CVC element this file consumes.
@@ -99,6 +101,20 @@ interface PaymentResponse {
 	messageContext?: string;
 	orderId?: string | number;
 }
+
+const incompleteCardMessage = (): string => {
+	const localized = window.awxEmbeddedCardData?.incompleteMessage;
+	if (localized) {
+		return localized;
+	}
+	return __('Your credit card details are incomplete', 'airwallex-online-payments-gateway');
+};
+
+const scrollToFieldError = (id: string): void => {
+	window.setTimeout(() => {
+		document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+	}, 50);
+};
 
 const confirmPayment      = ({
 	settings,
@@ -225,17 +241,37 @@ export const InlineCard                             = ({
 	// eslint-disable-next-line @typescript-eslint/no-unused-vars
 	const [errorMessage, setErrorMessage]           = useState<string | false>(false);
 	const [isSubmitting, setIsSubmitting]           = useState(false);
-	const [inputErrorMessage, setInputErrorMessage] = useState<string | false>(false);
+	const [cardInvalid, setCardInvalid]             = useState(false);
+	const [cardError, setCardError]                 = useState('');
+	const cardFieldRef                              = useRef<CardFieldState>({ completed: false, errorMessage: '' });
 
 	const emitResponse = props.emitResponse!;
 	const billing = props.billing!;
-	const ValidationInputError = props.components!.ValidationInputError!;
 	const {
 		onCheckoutSuccess,
 		onPaymentSetup,
 		onCheckoutFail,
 		onCheckoutValidation,
 	} = props.eventRegistration!;
+
+	const showCardState = (when: 'input' | 'blur' | 'submit', detail?: CardFieldDetail | null): string => {
+		const next = detail !== undefined ? readCardFieldDetail(detail, cardFieldRef.current) : cardFieldRef.current;
+		if (next) {
+			cardFieldRef.current = next;
+		}
+		if (when === 'input') {
+			setCardInvalid(false);
+			setCardError('');
+			return '';
+		}
+		const message = fieldErrorMessage(cardFieldRef.current, incompleteCardMessage(), when === 'submit');
+		setCardInvalid(Boolean(message));
+		setCardError(message);
+		if (message && when === 'submit') {
+			scrollToFieldError('airwallex-card-error');
+		}
+		return message;
+	};
 
 	useEffect(() => {
 		const options: InitOptions = {
@@ -262,10 +298,18 @@ export const InlineCard                             = ({
 				} as unknown as InputStyle,
 			});
 			card?.mount('airwallex-card');
+			card?.on?.('change', (event: { detail?: CardFieldDetail }) => showCardState('input', event?.detail));
+			card?.on?.('focus', () => {
+				setCardInvalid(false);
+				setCardError('');
+			});
+			card?.on?.('blur', (event: { detail?: CardFieldDetail }) => showCardState('blur', event?.detail));
 		});
 
 		const onReady = () => {
 			setElementShow(true);
+			trackRendered('card');
+			trackMethodSelected('card');
 			console.log('The Card element is ready.');
 		};
 
@@ -276,12 +320,14 @@ export const InlineCard                             = ({
 		};
 
 		const onFocus = () => {
-			setInputErrorMessage('');
+			setCardInvalid(false);
+			setCardError('');
 		};
-
+		const onInput = (event: Event) => {
+			showCardState('input', (event as CustomEvent<CardFieldDetail>).detail);
+		};
 		const onBlur = (event: Event) => {
-			const { error } = (event as CustomEvent<{ error?: { message?: string } }>).detail;
-			setInputErrorMessage(error?.message ?? JSON.stringify(error));
+			showCardState('blur', (event as CustomEvent<CardFieldDetail>).detail);
 		};
 
 		const domElement = document.getElementById('airwallex-card')!;
@@ -289,22 +335,22 @@ export const InlineCard                             = ({
 		domElement.addEventListener('onError', onError);
 		domElement.addEventListener('onBlur', onBlur);
 		domElement.addEventListener('onFocus', onFocus);
+		domElement.addEventListener('onChange', onInput);
 		return () => {
 			domElement.removeEventListener('onReady', onReady);
 			domElement.removeEventListener('onError', onError);
-			domElement.removeEventListener('onFocus', onFocus);
 			domElement.removeEventListener('onBlur', onBlur);
+			domElement.removeEventListener('onFocus', onFocus);
+			domElement.removeEventListener('onChange', onInput);
 		};
 	}, []);
 
 	useEffect(() => {
 		const onValidation = () => {
-			if (inputErrorMessage) {
-				return {
-					errorMessage: __('An error has occurred. Please check your payment details.', 'airwallex-online-payments-gateway') + ` (${inputErrorMessage})`
-				};
-			}
-			return true;
+			const message = showCardState('submit');
+			return message ? {
+				type: emitResponse.responseTypes.ERROR,
+			} : true;
 		};
 
 		const unsubscribeAfterProcessing = onCheckoutValidation(onValidation);
@@ -312,17 +358,25 @@ export const InlineCard                             = ({
 			unsubscribeAfterProcessing();
 		};
 	}, [
-		inputErrorMessage,
 		onCheckoutValidation,
+		emitResponse.responseTypes.ERROR,
 	]);
 
 	useEffect(() => {
 		const onSubmit = async () => {
+			const message = showCardState('submit');
+			if (message) {
+				return {
+					type: emitResponse.responseTypes.ERROR,
+				};
+			}
+			track(EVENTS.SUBMITTED, { payment_method: 'card' });
 			return {
 				type: emitResponse.responseTypes.SUCCESS,
 				meta: {
 					paymentMethodData: {
 						'is-airwallex-card-block': true,
+						awx_session_id: getSessionId('card'),
 					}
 				}
 			};
@@ -336,6 +390,7 @@ export const InlineCard                             = ({
 		settings,
 		onPaymentSetup,
 		emitResponse.responseTypes.SUCCESS,
+		emitResponse.responseTypes.ERROR,
 	]);
 
 	useEffect(() => {
@@ -374,8 +429,10 @@ export const InlineCard                             = ({
 				errorContext: emitResponse.noticeContexts.PAYMENTS,
 			});
 			if (response.type === emitResponse.responseTypes.SUCCESS || (response.type === emitResponse.responseTypes.ERROR && response.code === 'invalid_status_for_operation')) {
+				logBrowserConfirm(paymentDetails.paymentIntent, 'card');
 				location.href = response.confirmUrl as string;
 			} else {
+				logFailure('card', response.message);
 				try {
 					const updateOrderStatusResponse = await updateOrderStatusAfterPaymentDecline(response.orderId!);
 					const errMessage = updateOrderStatusResponse?.success === false ? updateOrderStatusResponse?.message : response.message;
@@ -408,19 +465,24 @@ export const InlineCard                             = ({
 	return (
 		<>
 			<div className                     ='airwallex-checkout-loading-mask' style={{ display: isSubmitting ? 'block' : 'none' }}></div>
-			<div id                            ="airwallex-card" style={{
+			<div id                            ="airwallex-card" className={cardInvalid ? 'awx-card-invalid' : undefined} style={{
 				display: elementShow ? 'flex' : 'none',
-				border: "1px solid var(--Border-decorative, rgba(232, 234, 237, 1))",
+				border: cardInvalid
+					? '1px solid #d63638'
+					: "1px solid var(--Border-decorative, rgba(232, 234, 237, 1))",
+				boxShadow: cardInvalid ? '0 0 0 1px #d63638' : undefined,
 				background: "rgb(250, 250, 251)",
 				padding: "0 16px",
-				marginBottom: "6px",
+				marginBottom: cardError ? '4px' : '6px',
 				marginTop: "4px",
 				minHeight: "40px",
 				borderRadius: "4px",
 				alignItems: "center",
 				width: "400px",
 			}}></div>
-			<ValidationInputError errorMessage ={inputErrorMessage} />
+			{cardError ? (
+				<div id="airwallex-card-error" role="alert" style={{ color: '#d63638', fontSize: '13px', lineHeight: '1.4', marginBottom: '6px' }}>{cardError}</div>
+			) : null}
 		</>
 	);
 };
@@ -434,27 +496,56 @@ interface AirwallexSaveCardProps {
 }
 
 export const AirwallexSaveCard = (props: AirwallexSaveCardProps) => {
-	const [isCVCCompleted, setIsCVCCompleted] = useState(false);
+	const [cvcInvalid, setCvcInvalid] = useState(false);
+	const [cvcError, setCvcError] = useState('');
 	const [isHideCvcElement, setIsHideCvcElement] = useState(false);
 	const [cvcLength, setCvcLength] = useState(3);
+	const cvcCompletedRef = useRef(false);
 	const {
 		settings,
 		token,
 	} = props;
 	const emitResponse = props.emitResponse!;
 	const billing = props.billing!;
-	const { onCheckoutSuccess } = props.eventRegistration!;
+	const { onCheckoutSuccess, onCheckoutValidation, onPaymentSetup } = props.eventRegistration!;
 	const cvcElementRef = useRef<CvcElementLike | null>(null);
 	const onChange = (event: Event) => {
-		const { complete } = (event as CustomEvent<{ complete: boolean }>).detail;
-		setIsCVCCompleted(complete);
+		const detail = (event as CustomEvent<{ completed?: boolean; complete?: boolean }>).detail;
+		cvcCompletedRef.current = readCompletedFlag(detail, cvcCompletedRef.current);
+		setCvcInvalid(false);
+		setCvcError('');
+	};
+	const onCvcFocus = () => {
+		setCvcInvalid(false);
+		setCvcError('');
+	};
+
+	const showSavedCardCvcError = (message: string) => {
+		setCvcInvalid(true);
+		setCvcError(message);
+		scrollToFieldError('airwallex-cvc-error');
+	};
+
+	const savedCardCvcError = (): string => {
+		const tokenData = settings.tokens?.[token as string];
+		if (awxEmbeddedCardData.isSkipCVCEnabled || cvcCompletedRef.current || tokenData?.is_hide_cvc_element) {
+			return '';
+		}
+		return awxEmbeddedCardData.CVCIsNotCompletedMessage;
 	};
 
 	useEffect(() => {
 		const { tokens } = settings;
 		const tokenData = tokens?.[token as string];
-		setIsHideCvcElement(!!tokenData?.is_hide_cvc_element);
+		const hideCvc = !!tokenData?.is_hide_cvc_element;
+		setIsHideCvcElement(hideCvc);
 		setCvcLength(['amex', 'american express'].includes((tokenData?.type ?? '').toLowerCase()) ? 4 : 3);
+		if (hideCvc || awxEmbeddedCardData?.isSkipCVCEnabled) {
+			newSession('card');
+		} else {
+			trackRendered('card');
+		}
+		trackMethodSelected('card');
 	}, [token, settings]);
 
 	useEffect(() => {
@@ -482,9 +573,11 @@ export const AirwallexSaveCard = (props: AirwallexSaveCardProps) => {
 				cvcLength,
 			}) as unknown as CvcElementLike | null;
 			cvcElementRef.current = cvcElement;
-			setIsCVCCompleted(false);
+			cvcCompletedRef.current = false;
 			cvcElement?.mount('airwallex-cvc');
 			cvcElement?.on('change', onChange);
+			cvcElement?.on('blur', onChange);
+			cvcElement?.on('focus', onCvcFocus);
 		});
 
 		return () => {
@@ -495,14 +588,69 @@ export const AirwallexSaveCard = (props: AirwallexSaveCardProps) => {
 	}, [cvcLength]);
 
 	useEffect(() => {
-		const onSuccess = async ({ processingResponse }: ProcessingResponseArg) => {
-			const { tokens } = settings;
-			const tokenData = tokens?.[token as string];
-			if (!awxEmbeddedCardData.isSkipCVCEnabled && !isCVCCompleted && !tokenData?.is_hide_cvc_element) {
+		const onValidation = () => {
+			const message = savedCardCvcError();
+			if (message) {
+				showSavedCardCvcError(message);
 				return {
 					type: emitResponse.responseTypes.ERROR,
-					message: awxEmbeddedCardData.CVCIsNotCompletedMessage,
-					messageContext: emitResponse.noticeContexts.PAYMENTS,
+				};
+			}
+			setCvcInvalid(false);
+			setCvcError('');
+			return true;
+		};
+		const unsubscribe = onCheckoutValidation(onValidation);
+		return () => unsubscribe();
+	}, [
+		onCheckoutValidation,
+		emitResponse.responseTypes.ERROR,
+		token,
+		settings,
+	]);
+
+	useEffect(() => {
+		const onSetup = () => {
+			const message = savedCardCvcError();
+			if (!message) {
+				track(EVENTS.SUBMITTED, { payment_method: 'card' });
+				const gatewayId = String(settings.name || 'airwallex_card');
+				const tokenId = String(token ?? '');
+				return {
+					type: emitResponse.responseTypes.SUCCESS,
+					meta: {
+						paymentMethodData: {
+							token: tokenId,
+							payment_method: gatewayId,
+							[`wc-${gatewayId}-payment-token`]: tokenId,
+							isSavedToken: true,
+							awx_session_id: getSessionId('card'),
+						},
+					},
+				};
+			}
+			showSavedCardCvcError(message);
+			return {
+				type: emitResponse.responseTypes.ERROR,
+			};
+		};
+		const unsubscribe = onPaymentSetup(onSetup);
+		return () => unsubscribe();
+	}, [
+		onPaymentSetup,
+		emitResponse.responseTypes.SUCCESS,
+		emitResponse.responseTypes.ERROR,
+		token,
+		settings,
+	]);
+
+	useEffect(() => {
+		const onSuccess = async ({ processingResponse }: ProcessingResponseArg) => {
+			const message = savedCardCvcError();
+			if (message) {
+				showSavedCardCvcError(message);
+				return {
+					type: emitResponse.responseTypes.ERROR,
 				};
 			}
 			const paymentDetails: PaymentDetails = processingResponse?.paymentDetails ?? {};
@@ -516,8 +664,10 @@ export const AirwallexSaveCard = (props: AirwallexSaveCardProps) => {
 				errorContext: emitResponse.noticeContexts.PAYMENTS,
 			});
 			if (response.type === emitResponse.responseTypes.SUCCESS || (response.type === emitResponse.responseTypes.ERROR && response.code === 'invalid_status_for_operation')) {
+				logBrowserConfirm(paymentDetails.paymentIntent, 'card');
 				location.href = (response.confirmUrl as string) + "&token_id=" + parseInt(token as string);
 			} else {
+				logFailure('card', response.message);
 				try {
 					const updateOrderStatusResponse = await updateOrderStatusAfterPaymentDecline(response.orderId!);
 					const errMessage = updateOrderStatusResponse?.success === false ? updateOrderStatusResponse?.message : response.message;
@@ -540,7 +690,7 @@ export const AirwallexSaveCard = (props: AirwallexSaveCardProps) => {
 		onCheckoutSuccess,
 		emitResponse?.responseTypes.SUCCESS,
 		emitResponse?.responseTypes.ERROR,
-		isCVCCompleted,
+		emitResponse?.noticeContexts.PAYMENTS,
 		token,
 		billing,
 	]);
@@ -548,17 +698,23 @@ export const AirwallexSaveCard = (props: AirwallexSaveCardProps) => {
 	return (
 		<div style={{ display: isHideCvcElement ? 'none' : 'block' }}>
 			<div className="cvc-title" style={{ marginBottom: "4px" }}>Security code</div>
-			<div id="airwallex-cvc" className="cvc-container" style={{
-				border: "1px solid var(--Border-decorative, rgba(232, 234, 237, 1))",
+			<div id="airwallex-cvc" className={cvcInvalid ? 'cvc-container awx-card-invalid' : 'cvc-container'} style={{
+				border: cvcInvalid
+					? '1px solid #d63638'
+					: "1px solid var(--Border-decorative, rgba(232, 234, 237, 1))",
+				boxShadow: cvcInvalid ? '0 0 0 1px #d63638' : undefined,
 				background: "rgb(250, 250, 251)",
 				padding: "0 16px",
-				marginBottom: "18px",
+				marginBottom: cvcError ? '4px' : '18px',
 				minHeight: "40px",
 				borderRadius: "4px",
 				display: "flex",
 				alignItems: "center",
 				width: "288px",
 			}}></div>
+			{cvcError ? (
+				<div id="airwallex-cvc-error" role="alert" style={{ color: '#d63638', fontSize: '13px', lineHeight: '1.4', marginBottom: '18px' }}>{cvcError}</div>
+			) : null}
 		</div>
 	);
 };

@@ -123,6 +123,7 @@ export interface PlaceOrderResponse {
         createConsent?: boolean;
         clientSecret: string;
         confirmationUrl: string;
+        paymentIntentId?: string;
     };
     error?: string | { message?: string };
     paymentMethodId?: string;

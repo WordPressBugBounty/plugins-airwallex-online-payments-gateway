@@ -1,8 +1,8 @@
 <?php return array(
     'root' => array(
         'name' => 'airwallex/airwallex-online-payments-gateway',
-        'pretty_version' => '1.38.0',
-        'version' => '1.38.0.0',
+        'pretty_version' => '1.39.0',
+        'version' => '1.39.0.0',
         'reference' => null,
         'type' => 'library',
         'install_path' => __DIR__ . '/../../',
@@ -11,8 +11,8 @@
     ),
     'versions' => array(
         'airwallex/airwallex-online-payments-gateway' => array(
-            'pretty_version' => '1.38.0',
-            'version' => '1.38.0.0',
+            'pretty_version' => '1.39.0',
+            'version' => '1.39.0.0',
             'reference' => null,
             'type' => 'library',
             'install_path' => __DIR__ . '/../../',
@@ -20,9 +20,9 @@
             'dev_requirement' => false,
         ),
         'airwallex/payapps-plugin-php-common-lib' => array(
-            'pretty_version' => '1.36.0',
-            'version' => '1.36.0.0',
-            'reference' => '8d6185ddf5cd33f1aaf4add4270456316493c4bd',
+            'pretty_version' => '1.39.0',
+            'version' => '1.39.0.0',
+            'reference' => 'd85fd2007ff7a86bc81aca0dc2088b65d54eba9e',
             'type' => 'library',
             'install_path' => __DIR__ . '/../airwallex/payapps-plugin-php-common-lib',
             'aliases' => array(),

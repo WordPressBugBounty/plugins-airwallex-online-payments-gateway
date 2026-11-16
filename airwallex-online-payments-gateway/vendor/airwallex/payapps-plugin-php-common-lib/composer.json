@@ -1,6 +1,6 @@
 {
     "name": "airwallex/payapps-plugin-php-common-lib",
-    "version": "1.36.0",
+    "version": "1.39.0",
     "type": "library",
     "minimum-stability": "stable",
     "autoload": {

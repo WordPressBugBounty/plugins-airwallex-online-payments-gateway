@@ -48,9 +48,4 @@ abstract class AbstractAirwallexGateway extends WC_Payment_Gateway {
 	public function needs_setup() {
 		return true;
 	}
-
-	public function isAvailable() {
-		$activePaymentMethodTypeNames = $this->getActivePaymentMethodTypeNames();
-		return in_array($this->paymentMethodType, $activePaymentMethodTypeNames, true) ? 'yes' : 'no';
-	}
 }

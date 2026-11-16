@@ -99,8 +99,7 @@ class Create extends AbstractApi
      */
     protected function initializePostParams()
     {
-        // Format amount according to currency decimal places
-        if ($this->amount && $this->currency) {
+        if ($this->amount !== null && $this->currency) {
             $this->setParam('amount', AmountHelper::formatAmount($this->amount, $this->currency));
         }
 

@@ -216,7 +216,6 @@ jQuery(function ($) {
 			data: {
 				payment_method_type: (me.val() as string).replace('_', ''),
 				security: awxAdminECSettings.apiSettings.nonce.activatePaymentMethod,
-				domain_name: window.location.host,
 			},
 			url: awxAdminECSettings.apiSettings.ajaxUrl.activatePaymentMethod,
 		}).done(function (response: { success?: boolean; error?: { code?: string } }) {
@@ -469,7 +468,8 @@ jQuery(function ($) {
 
 			if (!clientId || !apiKey || !webhookSecret) {
 				$message.removeClass('success error').addClass('error')
-					.html('<span style="color: #dc3232;">' + i18n.requiredFields + '</span>')
+					.empty()
+					.append($('<span style="color: #dc3232;"></span>').text(i18n.requiredFields))
 					.show();
 				return;
 			}
@@ -505,7 +505,8 @@ jQuery(function ($) {
 					}
 				} else {
 					$message.removeClass('success').addClass('error')
-						.html('<span style="color: #dc3232;">' + (response.message || i18n.failedMessage) + '</span>')
+						.empty()
+						.append($('<span style="color: #dc3232;"></span>').text(response.message || i18n.failedMessage))
 						.show();
 				}
 				// eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -513,7 +514,8 @@ jQuery(function ($) {
 				console.log(error);
 				$button.prop('disabled', false);
 				$message.removeClass('success').addClass('error')
-					.html('<span style="color: #dc3232;">' + i18n.errorMessage + '</span>')
+					.empty()
+					.append($('<span style="color: #dc3232;"></span>').text(i18n.errorMessage))
 					.show();
 			});
 		},
@@ -729,27 +731,33 @@ jQuery(function ($) {
 			const activeTip = apmData.active_tip as string;
 
 			Object.keys(logos).forEach(name => {
-				const row = apmLogoTemplateEl.clone(true);
-				row.find(".awx-apm-logo-item .awx-apm-logo").attr('src', logos[name]);
-				row.find(".awx-apm-logo-item .awx-apm-logo-checkbox").attr('value', name);
+				const row = $(apmLogoTemplateEl.html());
+				row.find(".awx-apm-logo").attr('src', logos[name]);
+				row.find(".awx-apm-logo-checkbox").attr('value', name);
 				if (activeLogos[name]) {
-					row.find(".awx-apm-logo-item .awx-apm-logo-checkbox").attr('checked', 'checked');
+					row.find(".awx-apm-logo-checkbox").attr('checked', 'checked');
 				}
-				$(".awx-apm-logos").append(row.html());
+				$(".awx-apm-logos").append(row);
 			});
 
 			Object.keys(names).forEach(name => {
-				const row = apmNameTemplateEl.clone(true);
-				row.find(".awx-apm-name-item input").attr('value', name);
-				row.find(".awx-apm-name-item .awx-display-name").replaceWith(names[name]);
+				const row = $(apmNameTemplateEl.html());
+				row.find("input").attr('value', name);
+				row.find(".awx-display-name").text(names[name]);
 				if (activeNames.includes(name)) {
-					row.find(".awx-apm-name-item input").attr('checked', 'checked');
+					row.find("input").attr('checked', 'checked');
 				}
 				if (['applepay', 'googlepay'].includes(name)) {
-					row.find(".awx-apm-name-item").append(`<span class="woocommerce-help-tip" aria-label="${activeTip}"></span>`);
+					const itemEl = row.is(".awx-apm-name-item") ? row : row.find(".awx-apm-name-item");
+					itemEl.append(
+						$('<span class="woocommerce-help-tip"></span>')
+							.attr('data-tip', activeTip)
+							.attr('aria-label', activeTip)
+					);
 				}
-				$(".awx-apm-names").append(row.html());
+				$(".awx-apm-names").append(row);
 			});
+			$(document.body).trigger('init_tooltips');
 		}});
 	}
 });

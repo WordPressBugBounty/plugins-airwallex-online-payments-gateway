@@ -2,6 +2,7 @@
 
 namespace Airwallex\Gateways;
 
+use Airwallex\Account\ClientFactory;
 use Airwallex\Client\CardClient;
 use Airwallex\Gateways\Settings\AirwallexSettingsTrait;
 use Airwallex\Services\OrderService;
@@ -92,7 +93,7 @@ class ExpressCheckout extends WC_Payment_Gateway {
 		add_action( 'woocommerce_update_options_payment_gateways_' . $this->id, array($this, 'process_admin_options' ));
 		add_action( 'woocommerce_checkout_order_processed', [ $this, 'addOrderMeta' ], 10, 2 );
 		add_action( 'woocommerce_subscription_failing_payment_method_updated_' . $this->id, array( $this, 'update_failing_payment_method' ), 10, 2 );
-		add_action( 'woocommerce_subscription_validate_payment_meta', [ $this, 'validate_subscription_payment_meta' ], 10, 2 );
+		add_action( 'woocommerce_subscription_validate_payment_meta', [ $this, 'validate_subscription_payment_meta' ], 10, 3 );
 
 		add_filter( 'woocommerce_subscription_payment_meta', [ $this, 'add_subscription_payment_meta' ], 10, 2 );
 		add_filter('woocommerce_registration_error_email_exists', [$this, 'registrationEmailExistsError'], 10, 2);
@@ -514,7 +515,7 @@ class ExpressCheckout extends WC_Payment_Gateway {
 	 * @return boolean
 	 */
 	public function isCartOrCheckout() {
-		return is_cart() || is_checkout();
+		return is_cart() || ( is_checkout() && ( ! function_exists( 'is_order_received_page' ) || ! is_order_received_page() ) );
 	}
 
 	/**
@@ -792,8 +793,8 @@ class ExpressCheckout extends WC_Payment_Gateway {
 		return sprintf(
 			/* translators: Placeholder 1: Email. Placeholder 2: Account page url */
 			__( 'An account is already registered with email address %1$s. <a href="%2$s" target="_blank">Please log in</a> and refresh the page.', 'airwallex-online-payments-gateway' ),
-			$email,
-			esc_attr( $accountLink )
+			esc_html( $email ),
+			esc_url( $accountLink )
 		);
 	}
 
@@ -952,7 +953,7 @@ class ExpressCheckout extends WC_Payment_Gateway {
 				'supportedProductTypes' => $this->getSupportedProductTypes(),
 				'allowedCardNetworks' => $this->getActiveCardSchemes($countryCode, strtolower(get_woocommerce_currency())),
 				'merchantInfo' => array_merge(
-					Util::getMerchantInfoFromJwtToken() ?: [],
+					$this->previewMerchantInfo(),
 					['businessName' => get_bloginfo('name')]
 				),
 				'button' => [
@@ -995,7 +996,7 @@ class ExpressCheckout extends WC_Payment_Gateway {
 	}
 
 	public function subscription_payment_information( $paymentMethodName, $subscription ) {
-		$customerId = $subscription->get_customer_id();
+		$customerId = (int) $subscription->get_customer_id( '' );
 		if ( $subscription->get_payment_method() !== $this->id || ! $customerId ) {
 			return $paymentMethodName;
 		}
@@ -1016,12 +1017,17 @@ class ExpressCheckout extends WC_Payment_Gateway {
 
 			$this->recordAirwallexGatewayOnOrder( $order );
 
+			// Activate the routed account before looking up the customer, so a
+			// subscription customer id belongs to the same account as the Payment Intent.
+			$client = ClientFactory::forCheckout( $order );
+
 			$orderContainsSubscription = $this->orderService->containsSubscription( $order->get_id() );
 
 			// create customer if subscription
 			$airwallexCustomerId = null;
-			if ( $orderContainsSubscription ) {
-				$airwallexCustomerId = $this->orderService->getAirwallexCustomerId( get_current_user_id() );
+			$currentUserId       = get_current_user_id();
+			if ( $orderContainsSubscription && $currentUserId > 0 && (int) $order->get_customer_id( '' ) === $currentUserId ) {
+				$airwallexCustomerId = $this->orderService->getAirwallexCustomerIdForOrder( $currentUserId, $order );
 			}
 
 			// phpcs:ignore WordPress.Security.NonceVerification,WordPress.Security.ValidatedSanitizedInput.InputNotValidated,WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Called from WC process_payment() which is gated by WC's checkout nonce; wc_clean() sanitizes the value; result is constrained to a known allowlist below.
@@ -1030,7 +1036,7 @@ class ExpressCheckout extends WC_Payment_Gateway {
 				$paymentMethodType = '';
 			}
 			LogService::getInstance()->debug(__METHOD__ . ' before create intent', array( 'orderId' => $order_id ) );
-			$paymentIntent = CardClient::getInstance()->createPaymentIntent( $order->get_total(), $order->get_id(), $this->is_submit_order_details(), $airwallexCustomerId, $paymentMethodType );
+			$paymentIntent = $client->createPaymentIntent( $order->get_total(), $order->get_id(), $this->is_submit_order_details(), $airwallexCustomerId, $paymentMethodType );
 			/** @var StructPaymentIntent $paymentIntent */
 			if ( $paymentIntent->isAuthorized() || $paymentIntent->isCaptured() ) {
 				return [
@@ -1094,7 +1100,7 @@ class ExpressCheckout extends WC_Payment_Gateway {
 		if ($this->isProduct() && $this->shouldShowButtonOnPage('product_detail')) {
 			return false;
 		}
-		if (wp_doing_ajax() && $this->shouldShowButtonOnPage('product_detail')) {
+		if ( defined( 'DOING_AJAX' ) && DOING_AJAX && $this->shouldShowButtonOnPage('product_detail') ) {
 			$referer = wp_get_referer();
 			if ($referer) {
 				$post_id = url_to_postid($referer);

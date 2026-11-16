@@ -7,6 +7,7 @@ import {
 	getSessionId,
 } from '../utils';
 import { createQuote } from '../api';
+import { getSessionId as getCheckoutSessionId, logFailure, track, trackMethodSelected, trackRendered, EVENTS } from '../../../assets/js/checkout-funnel';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type AnyProps = any;
@@ -61,6 +62,12 @@ export const AirwallexLpmContent = ({
 	const [currentQuote, setCurrentQuote] = useState<any>({});
 	const [showCustomPaymentComponent, setShowCustomPaymentComponent] = useState(false);
 	const isPaymentAborted = useRef(false);
+	const funnelMethod = String(paymentMethodName || activePaymentMethod || 'apm').toLowerCase();
+
+	useEffect(() => {
+		trackRendered(funnelMethod);
+		trackMethodSelected(funnelMethod);
+	}, [funnelMethod]);
 
 	const updateCurrencySwitchingInfo = async (requiredCurrency: string) => {
 		let showElement = false, conversionRate = '', convertedAmount = '';
@@ -105,8 +112,8 @@ export const AirwallexLpmContent = ({
 		});
 		setIsLoadingCurrencySwitching(false);
 		disableConfirmButton(false);
-		(document.getElementById('wc-block-airwallex-currency-switching-convert-rate') as HTMLElement).innerHTML = conversionRate;
-		(document.getElementById('wc-block-airwallex-currency-switching-converted-amount') as HTMLElement).innerHTML = convertedAmount;
+		(document.getElementById('wc-block-airwallex-currency-switching-convert-rate') as HTMLElement).textContent = conversionRate;
+		(document.getElementById('wc-block-airwallex-currency-switching-converted-amount') as HTMLElement).textContent = convertedAmount;
 		(document.getElementById('wc-block-airwallex-currency-switching-container') as HTMLElement).style.display = showElement ? 'flex' : 'none';
 	};
 
@@ -124,11 +131,11 @@ export const AirwallexLpmContent = ({
 		baseAmount: string;
 	}) => {
 		try {
-			(document.getElementById('wc-airwallex-quote-expire-convert-text') as HTMLElement).innerHTML =
+			(document.getElementById('wc-airwallex-quote-expire-convert-text') as HTMLElement).textContent =
 				getReplacedText(currencyIneligibleCWOn, {'$$payment_method_name$$': paymentMethodName, '$$original_currency$$': currency.code, '$$converted_currency$$': requiredCurrency});
-			(document.getElementById('wc-airwallex-currency-switching-base-amount') as HTMLElement).innerHTML = baseAmount;
-			(document.getElementById('wc-airwallex-currency-switching-conversion-rate') as HTMLElement).innerHTML = conversionRate;
-			(document.getElementById('wc-airwallex-currency-switching-converted-amount') as HTMLElement).innerHTML = convertedAmount;
+			(document.getElementById('wc-airwallex-currency-switching-base-amount') as HTMLElement).textContent = baseAmount;
+			(document.getElementById('wc-airwallex-currency-switching-conversion-rate') as HTMLElement).textContent = conversionRate;
+			(document.getElementById('wc-airwallex-currency-switching-converted-amount') as HTMLElement).textContent = convertedAmount;
 		} catch (error) {
 			console.warn(error);
 		}
@@ -197,7 +204,7 @@ export const AirwallexLpmContent = ({
 			});
 		}
 		try {
-			(document.getElementById('wc-airwallex-quote-expire-confirm') as HTMLElement).innerHTML = (document.getElementsByClassName('wc-block-components-checkout-place-order-button')[0] as HTMLElement)?.innerText;
+			(document.getElementById('wc-airwallex-quote-expire-confirm') as HTMLElement).textContent = (document.getElementsByClassName('wc-block-components-checkout-place-order-button')[0] as HTMLElement)?.innerText;
 		} catch (error) {
 			console.warn(error);
 		}
@@ -280,6 +287,7 @@ export const AirwallexLpmContent = ({
 	useEffect(() => {
 		const onSubmit = async () => {
 			const deviceData = getBrowserInfo(getSessionId());
+			track(EVENTS.SUBMITTED, { payment_method: funnelMethod });
 			return {
 				type: emitResponse.responseTypes.SUCCESS,
 				meta: {
@@ -288,6 +296,7 @@ export const AirwallexLpmContent = ({
 						airwallex_device_data: JSON.stringify(deviceData),
 						airwallex_target_currency: convertCurrency,
 						airwallex_browser_language: getLocaleFromBrowserLanguage(),
+						awx_session_id: getCheckoutSessionId(funnelMethod),
 					},
 				},
 			};
@@ -300,6 +309,7 @@ export const AirwallexLpmContent = ({
 	}, [
 		settings,
 		convertCurrency,
+		funnelMethod,
 		onPaymentSetup,
 		emitResponse.responseTypes.SUCCESS,
 	]);
@@ -308,6 +318,7 @@ export const AirwallexLpmContent = ({
 		// eslint-disable-next-line @typescript-eslint/no-explicit-any
 		const onError = ({ processingResponse }: any) => {
 			if (processingResponse?.paymentDetails?.message) {
+				logFailure(funnelMethod, processingResponse.paymentDetails.message);
 				return {
 					type: emitResponse.responseTypes.ERROR,
 					message: processingResponse.paymentDetails.message,

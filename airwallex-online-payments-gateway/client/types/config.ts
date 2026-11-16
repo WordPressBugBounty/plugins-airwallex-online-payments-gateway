@@ -18,6 +18,7 @@ export interface AwxCommonData {
     locale: string;
     confirmationUrl: string;
     isOrderPayPage: boolean;
+    checkoutFunnel?: { url: string; nonce?: string };
     processOrderPayUrl?: string;
     billingFirstName?: string;
     billingLastName?: string;
@@ -55,11 +56,18 @@ export interface EmbeddedCardData {
     CVC: string;
     resourceAlreadyExistsMessage?: string;
     currency?: string;
+    routing?: {
+        enabled?: boolean;
+        basis?: string;
+        has_rules?: boolean;
+        enabled_account_count?: number;
+    };
     getCheckoutAjaxUrl: string;
     getTokensAjaxUrl: string;
     getTokensNonce?: string;
     getCustomerClientSecretAjaxUrl: string;
     getCustomerClientSecretNonce?: string;
+    changePaymentMethodOrderId?: number;
     [extra: string]: unknown;
 }
 

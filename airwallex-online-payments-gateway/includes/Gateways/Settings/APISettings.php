@@ -2,8 +2,12 @@
 
 namespace Airwallex\Gateways\Settings;
 
+use Airwallex\Account\AccountRepository;
+use Airwallex\Account\ConnectedAccount;
+use Airwallex\Client\AdminClient;
 use Airwallex\Gateways\Settings\AbstractAirwallexSettings;
 use Airwallex\Main;
+use Airwallex\Services\LogService;
 use Airwallex\Services\Util;
 use WC_AJAX;
 use Airwallex\Gateways\Card;
@@ -207,12 +211,52 @@ class APISettings extends AbstractAirwallexSettings {
 				'custom_attributes' => array(
 					'maxlength' => 28,
 				),
-				/* translators: Placeholder 1: Order number. */
-				'description' => __( 'Descriptor that will be displayed to the customer. For example, in customer\'s credit card statement. Use %order% as a placeholder for the order\'s ID.', 'airwallex-online-payments-gateway' ),
+				/* translators: 1: Order ID placeholder, 2: Order number placeholder. */
+				'description' => sprintf( __( 'Descriptor that will be displayed to the customer. For example, in customer\'s credit card statement. Use %1$s as a placeholder for the order\'s ID. Use %2$s as a placeholder for the order\'s number.', 'airwallex-online-payments-gateway' ), '%order%', '%order number%' ),
 				'value' => get_option( 'airwallex_payment_descriptor'),
 				'default' => Card::getDescriptorSetting(),
 			),
 		);
+
+		if ( $this->multipleAccountsConnected() ) {
+			unset(
+				$this->form_fields['client_id'],
+				$this->form_fields['api_key'],
+				$this->form_fields['webhook_secret'],
+				$this->form_fields['connect_via_api_key']
+			);
+		}
+	}
+
+	public function displayCustomHeader() {
+		parent::displayCustomHeader();
+		$this->renderMultiAccountNotice();
+	}
+
+	private function multipleAccountsConnected() {
+		$repository = new AccountRepository();
+		if ( ! $repository->registryExists() ) {
+			return false;
+		}
+		return count( $repository->listAccounts( Util::getEnvironment() ) ) > 1;
+	}
+
+	private function renderMultiAccountNotice() {
+		$repository = new AccountRepository();
+		$accountsUrl = admin_url( 'admin.php?page=wc-settings&tab=checkout&section=airwallex_accounts' );
+
+		if ( ! $repository->registryExists() ) {
+			if ( Util::isNewClient() ) {
+				return;
+			}
+			include AIRWALLEX_PLUGIN_PATH . 'html/admin/add-another-account.php';
+			return;
+		}
+
+		$count = count( $repository->listAccounts( Util::getEnvironment() ) );
+		if ( $count > 1 ) {
+			include AIRWALLEX_PLUGIN_PATH . 'html/admin/connected-accounts-notice.php';
+		}
 	}
 
 	public function generate_alert_html($key, $data) {
@@ -312,9 +356,13 @@ class APISettings extends AbstractAirwallexSettings {
 	}
 
 	public function process_admin_options() {
+		$env         = Util::getEnvironment();
+		$wasNew      = Util::isFreshStore();
+		$repository  = new AccountRepository();
+		$hadRegistry = $repository->registryExists();
+
 		parent::process_admin_options();
 
-		$env = Util::getEnvironment();
 		$envSuffix = Util::isSandboxEnvironment( $env ) ? '_demo' : '';
 
 		foreach ($this->settings as $key => $value) {
@@ -329,6 +377,95 @@ class APISettings extends AbstractAirwallexSettings {
 				update_option('airwallex_' . $key, $value, 'yes');
 			}
 		}
+
+		// First save on a store that has never connected either environment.
+		if ( $wasNew && ! $hadRegistry ) {
+			$this->seedRegistryFromSavedCredentials( $env );
+		}
+
+		// This form still edits the one connected account. Several accounts are
+		// edited on the Accounts tab, so leave the registry alone here.
+		if ( $hadRegistry && ! $this->multipleAccountsConnected() ) {
+			$this->syncDefaultAccountFromSettings( $env );
+		}
+
+		// The other environment may already have a registry while this
+		// environment has no accounts yet. Copy in the credentials just saved.
+		if ( $repository->registryExists() ) {
+			$repository->resolveUnseededLegacyAccount( $env );
+		}
+	}
+
+	private function seedRegistryFromSavedCredentials( $env ) {
+		$clientId = Util::getLegacyClientId( $env );
+		$apiKey   = Util::getLegacyApiKey( $env );
+		if ( '' === $clientId || '' === $apiKey ) {
+			return;
+		}
+		$accountId = AdminClient::getInstance()->getAuthenticatedAccountId( $env, $clientId, $apiKey );
+		if ( '' === $accountId ) {
+			return;
+		}
+		$suffix = Util::isSandboxEnvironment( $env ) ? '_demo' : '';
+		update_option( 'airwallex_account_id' . $suffix, $accountId, 'yes' );
+		( new AccountRepository() )->initializeFromFirstConnect(
+			new ConnectedAccount(
+				array(
+					'account_id'      => $accountId,
+					'account_name'    => Util::getLegacyAccountName( $env ),
+					'client_id'       => $clientId,
+					'api_key'         => $apiKey,
+					'webhook_secret'  => Util::getLegacyWebhookSecret( $env ),
+					'connection_type' => ConnectedAccount::CONNECTION_TYPE_API_KEY,
+				)
+			),
+			$env
+		);
+	}
+
+	private function syncDefaultAccountFromSettings( $env ) {
+		$repository = new AccountRepository();
+		$default    = $repository->getDefault( $env );
+		if ( ! $default instanceof ConnectedAccount || '' === $default->getAccountId() ) {
+			return;
+		}
+		$clientId      = Util::getLegacyClientId( $env );
+		$apiKey        = Util::getLegacyApiKey( $env );
+		$webhookSecret = Util::getLegacyWebhookSecret( $env );
+		$accountId     = $default->getAccountId();
+		$sameAccount   = true;
+		$credentialsChanged = $default->getClientId() !== $clientId
+			|| $default->getApiKey() !== $apiKey
+			|| $default->getWebhookSecret() !== $webhookSecret;
+		if ( $credentialsChanged ) {
+			$resolved = AdminClient::getInstance()->getAuthenticatedAccountId( $env, $clientId, $apiKey );
+			if ( '' === $resolved ) {
+				LogService::getInstance()->error( 'Refusing to replace the default account: the new credentials did not return an account id.' );
+				$repository->mirrorDefaultToLegacyOptions( $default, $env );
+				return;
+			}
+			$sameAccount = $resolved === $accountId;
+			$accountId   = $resolved;
+		}
+		$connectionType = $default->getConnectionType();
+		if ( $default->getClientId() !== $clientId || $default->getApiKey() !== $apiKey ) {
+			$connectionType = ConnectedAccount::CONNECTION_TYPE_API_KEY;
+		}
+		$repository->updateDefaultAccount(
+			new ConnectedAccount(
+				array(
+					'account_id'       => $accountId,
+					'account_name'     => $sameAccount ? $default->getAccountName() : '',
+					'client_id'        => $clientId,
+					'api_key'          => $apiKey,
+					'webhook_secret'   => $webhookSecret,
+					'connection_type'  => $connectionType,
+					'enabled'          => $default->isEnabled(),
+					'migrated_from_v1' => $sameAccount && $default->isMigratedFromV1(),
+				)
+			),
+			$env
+		);
 	}
 
 	/**
@@ -352,7 +489,7 @@ class APISettings extends AbstractAirwallexSettings {
 		$this->enqueueAdminSettingsScripts();
 
 		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only admin screen routing; value is compared against known section ids.
-		$section = isset( $_GET['section'] ) ? wc_clean( wp_unslash( $_GET['section'] ) ) : '';
+		$section = isset( $_GET['section'] ) ? sanitize_text_field( wp_unslash( $_GET['section'] ) ) : '';
 		if ( self::ID === $section ) {
 			$scriptData = $this->getSettingsScriptData( $this->maybeForcePaymentPageTemplate() );
 		} else {

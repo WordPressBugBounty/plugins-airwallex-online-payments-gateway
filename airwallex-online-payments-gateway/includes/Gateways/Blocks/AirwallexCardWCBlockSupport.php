@@ -2,6 +2,7 @@
 
 namespace Airwallex\Gateways\Blocks;
 
+use Airwallex\Account\AccountRouter;
 use Airwallex\Gateways\Card;
 use Airwallex\Services\Util;
 use Automattic\WooCommerce\Blocks\Payments\PaymentResult;
@@ -73,6 +74,10 @@ class AirwallexCardWCBlockSupport extends AirwallexWCBlockSupport {
 			'is_skip_cvc_enabled' => $this->gateway->is_skip_cvc_enabled(),
 			'is_funnelkit_active' => $this->gateway->is_funnelkit_active(),
 			'tokens'              => $this->gateway->savedTokens(),
+			'routing'             => ( new AccountRouter() )->savedCardRoutingPayload(),
+			'currency'            => get_woocommerce_currency(),
+			'getTokensAjaxUrl'    => \WC_AJAX::get_endpoint( 'airwallex_get_tokens' ),
+			'getTokensNonce'      => wp_create_nonce( 'wc-airwallex-get-tokens' ),
 		);
 
 		return $data;
@@ -96,26 +101,28 @@ class AirwallexCardWCBlockSupport extends AirwallexWCBlockSupport {
 			// Set constants.
 			wc_maybe_define_constant( 'WOOCOMMERCE_CHECKOUT', true );
 
-			// Add the payment data from the API to the POST global.
-			$_POST = $context->payment_data;
+			try {
+				// Add the payment data from the API to the POST global.
+				$_POST = $context->payment_data;
 
-			// Call the process payment method of the chosen gateway.
-			$payment_method_object = $context->get_payment_method_instance();
+				// Call the process payment method of the chosen gateway.
+				$payment_method_object = $context->get_payment_method_instance();
 
-			if ( ! $payment_method_object instanceof \WC_Payment_Gateway ) {
-				return;
+				if ( ! $payment_method_object instanceof \WC_Payment_Gateway ) {
+					return;
+				}
+
+				$payment_method_object->validate_fields();
+
+				// If errors were thrown, we need to abort.
+				NoticeHandler::convert_notices_to_exceptions( 'woocommerce_rest_payment_error' );
+
+				// Process Payment.
+				$gateway_result = $payment_method_object->process_payment( $context->order->get_id() );
+			} finally {
+				// Restore $_POST data.
+				$_POST = $post_data;
 			}
-
-			$payment_method_object->validate_fields();
-
-			// If errors were thrown, we need to abort.
-			NoticeHandler::convert_notices_to_exceptions( 'woocommerce_rest_payment_error' );
-
-			// Process Payment.
-			$gateway_result = $payment_method_object->process_payment( $context->order->get_id() );
-
-			// Restore $_POST data.
-			$_POST = $post_data;
 
 			// If `process_payment` added notices, clear them. Notices are not displayed from the API -- payment should fail,
 			// and a generic notice will be shown instead if payment failed.
@@ -138,12 +145,9 @@ class AirwallexCardWCBlockSupport extends AirwallexWCBlockSupport {
 	public function redirectToSeparatePage( PaymentContext $context, PaymentResult &$result ) {
 		if ( $this->name === $context->payment_method && 'redirect' === $this->getCheckoutFormType() ) {
 			$paymentDetails = $result->payment_details;
-			if ( isset( $paymentDetails['messages'] ) && false !== strpos( $paymentDetails['messages'], '<!--Airwallex payment processing-->' ) ) {
-				$order       = $context->order;
-				$redirectUrl = $this->gateway->get_payment_url( 'airwallex_payment_method_card' );
-				$redirectUrl .= ( strpos( $redirectUrl, '?' ) === false ) ? '?' : '&';
-				$redirectUrl .= 'order_id=' . $order->get_id() . '&order_ref=' . rawurlencode( $order->get_order_key() );
-				$result->set_redirect_url( $redirectUrl );
+			// Preserve the gateway's redirect, including saved-card and already-paid order destinations.
+			if ( 'success' === $result->status && ! empty( $paymentDetails['redirect'] ) && is_string( $paymentDetails['redirect'] ) ) {
+				$result->set_redirect_url( $paymentDetails['redirect'] );
 			}
 		}
 	}

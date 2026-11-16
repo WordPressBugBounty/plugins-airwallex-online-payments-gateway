@@ -4,8 +4,10 @@ namespace Airwallex\Client;
 
 use Airwallex\Gateways\Card;
 use Airwallex\Gateways\ExpressCheckout;
+use Airwallex\PayappsPlugin\CommonLibrary\Cache\CacheManager;
 use Airwallex\PayappsPlugin\CommonLibrary\Configuration\Init as CommonLibraryInit;
-use Airwallex\Services\CacheService;
+use Airwallex\Services\CheckoutFunnelEvent;
+use Airwallex\Services\CheckoutFunnelLog;
 use Airwallex\Services\LogService;
 use Airwallex\Services\OrderService;
 use Exception;
@@ -21,15 +23,11 @@ use Airwallex\PayappsPlugin\CommonLibrary\Struct\PaymentIntent as StructPaymentI
 use Airwallex\PayappsPlugin\CommonLibrary\Gateway\AWXClientAPI\PaymentIntent\Create as CreatePaymentIntentRequest;
 
 abstract class AbstractClient {
-	const CACHE_ACCESS_TOKEN_NAME    = 'awxAuth';
+	const CACHE_ACCESS_TOKEN_NAME = 'awxAuth';
 
-	protected $clientId;
-	protected $apiKey;
-	protected $isSandbox;
 	protected $gateway;
 	protected $token;
 	protected $tokenExpiry;
-	protected $cacheService;
 
 	/**
 	 * Get instance of the AbstractClient class.
@@ -43,46 +41,24 @@ abstract class AbstractClient {
 		return static::$instance;
 	}
 
-	public function __construct() {
-		$this->clientId = Util::getClientId();
-		$this->apiKey = Util::getApiKey();
-		$this->isSandbox = in_array( get_option( 'airwallex_enable_sandbox' ), array( true, 'yes' ), true );
-	}
-
 	public function getPaymentDescriptor() {
 		return get_option( 'airwallex_payment_descriptor', Card::getDescriptorSetting());
 	}
 
-	final protected function getCacheService() {
-		if ( ! isset( $this->cacheService ) ) {
-			$this->cacheService = CacheService::getInstance();
-		}
-		return $this->cacheService;
-	}
-
-	public function setClientId( $clientId ) {
-		$this->clientId = $clientId;
-	}
-
-	public function setApiKey( $apiKey ) {
-		$this->apiKey = $apiKey;
-	}
-
-	public function setIsSandbox( $isSandbox ) {
-		$this->isSandbox = $isSandbox;
-	}
-
 	/**
-	 * Get access token from airwallex and cache it for later use
+	 * Get access token from airwallex and cache it for later use.
+	 * Login reads CommonLibraryInit, which is the only credential store.
 	 *
 	 * @throws Exception
 	 */
 	final public function getToken() {
-		if (!Util::getClientId() || !Util::getApiKey()) {
-			throw new Exception('Client id and api key are required.');
+		$clientId = (string) CommonLibraryInit::getInstance()->get( 'client_id' );
+		$apiKey   = (string) CommonLibraryInit::getInstance()->get( 'api_key' );
+		if ( '' === $clientId || '' === $apiKey ) {
+			throw new Exception( 'Client id and api key are required.' );
 		}
 
-		$cache = $this->getCacheService();
+		$cache = CacheManager::getInstance();
 		$token = $cache->get(self::CACHE_ACCESS_TOKEN_NAME);
 		if ($token) {
 			return $token;
@@ -108,7 +84,7 @@ abstract class AbstractClient {
 			'api_key' => $apiKey,
 		]);
 		$cacheName = 'awxTestAuth_' . md5( $apiEnv . '-' . $clientId . '-' . $apiKey );
-		$token = $this->getCacheService()->get($cacheName);
+		$token = CacheManager::getInstance()->get($cacheName);
 		if ($token) return true;
 		$token = '';
 		try {
@@ -119,8 +95,18 @@ abstract class AbstractClient {
 		} catch (Exception $e)  {
 			LogService::getInstance()->error('Authentication failed: ' . $e->getMessage(), __METHOD__);
 		}
-		$this->getCacheService()->set($cacheName, $token, $token ? 25 * MINUTE_IN_SECONDS : MINUTE_IN_SECONDS);
+		CacheManager::getInstance()->set($cacheName, $token, $token ? 25 * MINUTE_IN_SECONDS : MINUTE_IN_SECONDS);
 		return !empty($token);
+	}
+
+	public function getAuthenticatedAccountId( $env = '', $clientId = '', $apiKey = '' ) {
+		if ( ! $this->testAuth( $env, $clientId, $apiKey ) ) {
+			return '';
+		}
+		$apiEnv    = Util::normalizeApiEnvironment( $env );
+		$cacheName = 'awxTestAuth_' . md5( $apiEnv . '-' . $clientId . '-' . $apiKey );
+		$token     = CacheManager::getInstance()->get( $cacheName );
+		return Util::accountIdFromJwt( is_string( $token ) ? $token : '' );
 	}
 
 	/**
@@ -136,9 +122,21 @@ abstract class AbstractClient {
 	 * @throws Exception
 	 */
 	final public function createPaymentIntent( $amount, $orderId, $withDetails = false, $customerId = null, $paymentMethodType = '' ) {
+		if ( empty( $customerId ) ) {
+			$customerId = null;
+		}
 		$order       = wc_get_order( (int) $orderId );
 		$orderNumber = $order->get_meta( '_order_number' );
 		$orderNumber = $orderNumber ? $orderNumber : $orderId;
+		$sessionId = CheckoutFunnelLog::sessionIdFromRequest();
+		if ( '' === $sessionId ) {
+			$sessionId = CheckoutFunnelLog::sessionIdFromOrder( $order );
+		}
+		if ( '' === $sessionId ) {
+			$sessionId = Util::generateUuidV4();
+		}
+		$order->update_meta_data( OrderService::META_KEY_CHECKOUT_SESSION, $sessionId );
+		$order->save_meta_data();
 
 		$url = WC()->api_request_url( Main::ROUTE_SLUG_CONFIRMATION );
 		$url .= strpos($url, '?') !== false ? '&' : '?';
@@ -146,7 +144,7 @@ abstract class AbstractClient {
 		$data        = array(
 			'amount'            => $amount,
 			'currency'          => $order->get_currency(),
-			'descriptor'        => str_replace( '%order%', $orderId, $this->getPaymentDescriptor() ),
+			'descriptor'        => strtr( $this->getPaymentDescriptor(), array( '%order%' => $orderId, '%order number%' => $order->get_order_number() ) ),
 			'metadata'          => array(
 				'wp_order_id'     => $orderId,
 				'wp_instance_key' => Main::getInstanceKey(),
@@ -177,7 +175,7 @@ abstract class AbstractClient {
 			'email'                => $order->get_billing_email(),
 			'first_name'           => $order->get_billing_first_name(),
 			'last_name'            => $order->get_billing_last_name(),
-			'merchant_customer_id' => $order->get_customer_id(),
+			'merchant_customer_id' => $order->get_customer_id( '' ),
 			'phone_number'         => $order->get_billing_phone(),
 		);
 
@@ -315,8 +313,13 @@ abstract class AbstractClient {
 			try {
 				$liveIntent = (new RetrievePaymentIntent())->setPaymentIntentId($intent->getId())->send();
 				if ( $liveIntent
-					&& number_format( $liveIntent->getAmount(), 2 ) === number_format( (float) $data['amount'], 2 )
+					&& $this->intentMatchesOrderAmount( $liveIntent, $amount, $order->get_currency() )
 					&& $liveIntent->getStatus() !== StructPaymentIntent::STATUS_CANCELLED ) {
+					if ( $liveIntent->isAuthorized() || $liveIntent->isCaptured() ) {
+						$order->update_meta_data( OrderService::META_KEY_INTENT_ID, $liveIntent->getId() );
+						$order->save();
+						OrderService::getInstance()->setPaymentSuccess( $order, $liveIntent, __METHOD__ );
+					}
 					return $liveIntent;
 				}
 			} catch ( Exception $e ) {
@@ -332,11 +335,12 @@ abstract class AbstractClient {
 
 				$metadata = $paymentIntent->getMetadata();
 				if (!empty($metadata) && !empty($metadata['wp_order_id']) && intval($metadata['wp_order_id']) === $order->get_id()) {
-					if ( $paymentIntent->isAuthorized() || $paymentIntent->isCaptured() ) {
+					if ( ( $paymentIntent->isAuthorized() || $paymentIntent->isCaptured() )
+						&& $this->intentMatchesOrderAmount( $paymentIntent, $amount, $order->get_currency() ) ) {
 						OrderService::getInstance()->setPaymentSuccess( $order, $paymentIntent, __METHOD__ );
 						return $paymentIntent;
 					}
-					if ($paymentIntent->getStatus() !== StructPaymentIntent::STATUS_CANCELLED) {
+					if ( ! $paymentIntent->isAuthorized() && ! $paymentIntent->isCaptured() && $paymentIntent->getStatus() !== StructPaymentIntent::STATUS_CANCELLED ) {
 						(new CancelPaymentIntent())->setPaymentIntentId($paymentIntentId)->send();
 					}
 				}
@@ -364,6 +368,19 @@ abstract class AbstractClient {
 				$newPaymentIntentRequest = $newPaymentIntentRequest->setCustomer($data['customer']);
 			}
 			$newPaymentIntent = $newPaymentIntentRequest->send();
+			CheckoutFunnelLog::log(
+				CheckoutFunnelEvent::buildMessage(
+					'PAYMENT_INTENT_CREATED',
+					$sessionId,
+					CheckoutFunnelEvent::funnelPaymentMethod( (string) $paymentMethodType ),
+					false,
+					'',
+					array(
+						'intent_id'         => (string) $newPaymentIntent->getId(),
+						'merchant_order_id' => (string) $orderNumber,
+					)
+				)
+			);
 			$order->update_meta_data( OrderService::META_KEY_ORDER_ORIGINAL_CURRENCY, $order->get_currency() );
 			$order->update_meta_data( OrderService::META_KEY_ORDER_ORIGINAL_AMOUNT, $order->get_total() );
 			$order->update_meta_data( OrderService::META_KEY_AIRWALLEX_PAYMENT_METHOD_TYPE, $paymentMethodType );
@@ -382,7 +399,20 @@ abstract class AbstractClient {
 			unset( $data['request_id'] );
 		}
 		$key = 'payment-intent-' . md5( serialize( $data ) ); // phpcs:ignore
-		return $this->getCacheService()->set( $key, $paymentIntent );
+		return CacheManager::getInstance()->set( $key, $paymentIntent );
+	}
+
+	private function intentMatchesOrderAmount( StructPaymentIntent $paymentIntent, $amount, $currency ) {
+		$expectedCurrency = strtoupper( (string) $currency );
+		$intentCurrency   = strtoupper( (string) $paymentIntent->getCurrency() );
+		$baseCurrency     = strtoupper( (string) $paymentIntent->getBaseCurrency() );
+		if ( '' !== $intentCurrency && $intentCurrency === $expectedCurrency ) {
+			return Util::amountsEqualAtCurrencyPrecision( $paymentIntent->getAmount(), $amount, $expectedCurrency );
+		}
+		if ( '' !== $baseCurrency && $baseCurrency === $expectedCurrency ) {
+			return Util::amountsEqualAtCurrencyPrecision( $paymentIntent->getBaseAmount(), $amount, $expectedCurrency );
+		}
+		return false;
 	}
 
 	protected function getCachedPaymentIntent( $data ) {
@@ -390,7 +420,7 @@ abstract class AbstractClient {
 			unset( $data['request_id'] );
 		}
 		$key = 'payment-intent-' . md5( serialize( $data ) ); // phpcs:ignore
-		return $this->getCacheService()->get( $key );
+		return CacheManager::getInstance()->get( $key );
 	}
 
 	protected function getReferrer( $paymentMethodType ) {

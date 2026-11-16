@@ -2,7 +2,9 @@
 
 namespace Airwallex\Gateways;
 
-use Airwallex\Client\CardClient;
+use Airwallex\Account\AccountRepository;
+use Airwallex\Account\AccountRouter;
+use Airwallex\Account\ClientFactory;
 use Airwallex\PayappsPlugin\CommonLibrary\Exception\RequestException;
 use Airwallex\Services\LogService;
 use Airwallex\Services\OrderService;
@@ -73,16 +75,13 @@ class POS extends AirwallexGatewayLocalPaymentMethod {
         if (empty($terminalId)) return [];
         try {
             /** @var StructTerminal $terminal */
-            $terminal = (new RetrieveTerminal())->setTerminalId($terminalId)->send();
+            ClientFactory::forDefault();
+            $terminal = $this->retrieveTerminal($terminalId);
             return $this->getTerminalData($terminal);
         } catch (Exception $e) {
             LogService::getInstance()->error(__METHOD__, $e->getMessage());
             return [];
         }
-    }
-
-    public function isAvailable() {
-        return empty($this->get_option('bind_' . Util::getEnvironmentStorageKey() . '_pos_device')) ? 'no' : 'yes';
     }
 
     public function getTerminalData($terminal) {
@@ -106,6 +105,7 @@ class POS extends AirwallexGatewayLocalPaymentMethod {
         // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- wc_clean() recursively sanitizes the value, but the sniff doesn't recognize it.
         $page = isset($_GET['page']) ? wc_clean(wp_unslash($_GET['page'])) : '';
         try {
+            ClientFactory::forDefault();
             $terminals = (new GetTerminalList())->setPage($page)->setPageSize(5)->setStatus(StructTerminal::STATUS_ACTIVE)->send();
         } catch (Exception $e) {
             LogService::getInstance()->error(__METHOD__, $e->getMessage());
@@ -212,8 +212,10 @@ class POS extends AirwallexGatewayLocalPaymentMethod {
                 throw new Exception('POS device id is required');
             }
 
+            $client = $this->clientForTerminalOrder($order, $terminalId);
+
             LogService::getInstance()->debug(__METHOD__ . ' - before create intent', array('orderId' => $order_id));
-            $paymentIntent = CardClient::getInstance()->createPaymentIntent($order->get_total(), $order->get_id(), $this->is_submit_order_details(), null, self::PAYMENT_METHOD_TYPE_NAME);
+            $paymentIntent = $client->createPaymentIntent($order->get_total(), $order->get_id(), $this->is_submit_order_details(), null, self::PAYMENT_METHOD_TYPE_NAME);
             if (in_array($paymentIntent->getStatus(), PaymentIntent::SUCCESS_STATUSES, true)) {
                 return [
                     'result' => 'success',
@@ -249,6 +251,23 @@ class POS extends AirwallexGatewayLocalPaymentMethod {
             LogService::getInstance()->error(__METHOD__ . ' - process a payment in terminal.', $e->getMessage());
             throw new Exception(esc_html__('We could not reach the terminal to process this payment. Please check the terminal connection and try again.', 'airwallex-online-payments-gateway'));
         }
+    }
+
+    protected function retrieveTerminal($terminalId) {
+        return ( new RetrieveTerminal() )->setTerminalId($terminalId)->send();
+    }
+
+    protected function clientForTerminalOrder($order, $terminalId) {
+        $account = ( new AccountRepository() )->getDefault();
+        $client = ClientFactory::forAccount($account);
+        // A terminal is account-scoped; checkout routing must not move its payment to another account.
+        $this->retrieveTerminal($terminalId);
+        $assignedAccount = ( new AccountRouter() )->assignAccountToOrder($order, $account);
+        if ($assignedAccount->getAccountId() !== $account->getAccountId()) {
+            throw new Exception('Cannot move the existing payment intent to the POS account.');
+        }
+        ClientFactory::apply($account);
+        return $client;
     }
 
     public function generate_pos_device_selector_html($key, $data) {

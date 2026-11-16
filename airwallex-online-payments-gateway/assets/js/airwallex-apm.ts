@@ -1,4 +1,5 @@
 import type { ApmDataResponse } from '../../client/types/api';
+import { attachCheckoutSessionField, track, trackRendered, EVENTS } from './checkout-funnel';
 
 type ApmDataPayload = NonNullable<ApmDataResponse['data']>;
 
@@ -12,12 +13,18 @@ jQuery(function ($) {
 
         if (!keys.length) return;
 
-        const logosHtml = keys.map(key => `<img src="${logos[key]}" class="airwallex-card-icon" title="${key}">`).join('');
+        const logoElements = keys.map(key =>
+            $('<img class="airwallex-card-icon">')
+                .attr('src', logos[key])
+                .attr('title', key)
+                .get(0)!
+        );
 
         if (keys.length <= maxNumberOfLogos) {
-            $apmLogoElement.replaceWith(logosHtml);
+            $apmLogoElement.replaceWith(logoElements);
         } else {
-            $("#awx-apm-logos-in-content").html(`<div class="airwallex-logo-list">${logosHtml}</div>`);
+            const $logoList = $('<div class="airwallex-logo-list"></div>').append(logoElements);
+            $("#awx-apm-logos-in-content").empty().append($logoList);
         }
     };
 
@@ -44,4 +51,11 @@ jQuery(function ($) {
     };
 
     $(document).on('updated_checkout', showApmLogos);
+    $('form.checkout').on('checkout_place_order_airwallex_main', function (this: HTMLFormElement) {
+        attachCheckoutSessionField(this, 'apm');
+        track(EVENTS.SUBMITTED, { payment_method: 'apm' });
+    });
+    if ($('#awx-apm-logos-classic').length) {
+        trackRendered('apm');
+    }
 });

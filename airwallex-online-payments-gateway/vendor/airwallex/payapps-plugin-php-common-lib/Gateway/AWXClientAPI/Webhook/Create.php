@@ -90,9 +90,8 @@ class Create extends AbstractApi
     {
         if ($this->requestId !== null && $this->requestId !== '') {
             $this->setParam('request_id', $this->requestId);
-        } else {
-            $this->setParam('request_id', $this->generateRequestId());
         }
+        $this->ensureRequestId();
     }
 
     /**

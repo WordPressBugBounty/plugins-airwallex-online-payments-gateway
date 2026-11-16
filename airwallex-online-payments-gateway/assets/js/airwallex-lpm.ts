@@ -11,6 +11,7 @@ import {
 
 import { handleCurrencySwitchingForKlarna } from './airwallex-klarna';
 import { handleCurrencySwitchingForAfterpay } from './airwallex-afterpay';
+import { attachCheckoutSessionField, track, EVENTS } from './checkout-funnel';
 
 interface CreateQuoteResponse {
     quote?: {
@@ -81,6 +82,10 @@ jQuery(function ($) {
             name: 'airwallex_browser_language',
             value: getLocaleFromBrowserLanguage(),
         }).appendTo(form as JQuery);
+        const method = getSelectedPaymentMethod().replace(/^airwallex_/, '');
+        const funnelMethod = method === 'main' ? 'apm' : method;
+        attachCheckoutSessionField(form as JQuery, funnelMethod);
+        track(EVENTS.SUBMITTED, { payment_method: funnelMethod });
     }
 
     // Reserved for a future re-enable of the quote-expire flow; the
@@ -116,7 +121,7 @@ jQuery(function ($) {
             '$$original_currency$$': originalCurrency,
         };
         $('.wc-airwallex-lpm-currency-ineligible-switcher-off .wc-airwallex-alert-box-content')
-            .html(getReplacedText(currencyIneligibleCWOff, values));
+            .text(getReplacedText(currencyIneligibleCWOff, values));
         $('.wc-airwallex-lpm-currency-ineligible-switcher-off').show();
     }
 
@@ -137,11 +142,11 @@ jQuery(function ($) {
                     '$$converted_currency$$': quote.targetCurrency,
                     '$$converted_amount$$': quote.targetAmount,
                 };
-                $('.wc-airwallex-currency-switching-base-amount').html(quote.paymentAmount);
-                $('.wc-airwallex-currency-switching-convert-text').html('').append(getReplacedText(conversionRate, values));
-                $('.wc-airwallex-currency-switching-converted-amount').html('').append(getReplacedText(convertedAmount, values));
-                $('.wc-airwallex-currency-switching-quote-expire-convert-text').html('').append(getReplacedText(currencyIneligibleCWOn, values));
-                $('.wc-airwallex-lpm-currency-ineligible-switcher-on .wc-airwallex-alert-box-content').html(getReplacedText(currencyIneligibleCWOn, values));
+                $('.wc-airwallex-currency-switching-base-amount').text(quote.paymentAmount);
+                $('.wc-airwallex-currency-switching-convert-text').text(getReplacedText(conversionRate, values));
+                $('.wc-airwallex-currency-switching-converted-amount').text(getReplacedText(convertedAmount, values));
+                $('.wc-airwallex-currency-switching-quote-expire-convert-text').text(getReplacedText(currencyIneligibleCWOn, values));
+                $('.wc-airwallex-lpm-currency-ineligible-switcher-on .wc-airwallex-alert-box-content').text(getReplacedText(currencyIneligibleCWOn, values));
                 $('.wc-airwallex-lpm-currency-ineligible-switcher-on').show();
                 showCurrencySwitchingInfo();
                 disablePlaceOrderButton(false);
@@ -154,7 +159,7 @@ jQuery(function ($) {
                     '$$converted_currency$$': requiredCurrency,
                 };
                 $('.woocommerce-checkout .wc-airwallex-alert-box').hide();
-                $('.wc-airwallex-lpm-currency-ineligible-switcher-off .wc-airwallex-alert-box-content').html(getReplacedText(currencyIneligibleCWOff, values));
+                $('.wc-airwallex-lpm-currency-ineligible-switcher-off .wc-airwallex-alert-box-content').text(getReplacedText(currencyIneligibleCWOff, values));
                 $('.wc-airwallex-lpm-currency-ineligible-switcher-off').show();
                 disablePlaceOrderButton(true);
             }

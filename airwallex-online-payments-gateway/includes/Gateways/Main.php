@@ -2,9 +2,12 @@
 
 namespace Airwallex\Gateways;
 
+use Airwallex\Account\ClientFactory;
+use Airwallex\Account\RoutingRules;
 use Airwallex\Client\CardClient;
 use Airwallex\Gateways\Settings\AirwallexSettingsTrait;
 use Airwallex\PayappsPlugin\CommonLibrary\Struct\PaymentMethodType;
+use Airwallex\Services\CheckoutFunnelLog;
 use Airwallex\Services\LogService;
 use Exception;
 use WC_Payment_Gateway;
@@ -115,6 +118,7 @@ class Main extends WC_Payment_Gateway {
 		$order = $this->getOrderFromRequest('Main::getApmRedirectData');
 		$orderId = $order->get_id();
 		$paymentIntentId = $order->get_meta(OrderService::META_KEY_INTENT_ID);
+		ClientFactory::forOrder( $order );
 		/** @var StructPaymentIntent $paymentIntent */
 		$paymentIntent = (new RetrievePaymentIntent())->setPaymentIntentId($paymentIntentId)->send();
 		$paymentIntentClientSecret = $paymentIntent->getClientSecret();
@@ -180,6 +184,11 @@ class Main extends WC_Payment_Gateway {
 		) : array())
 		+ (isset($airwallexBilling) ? $airwallexBilling : array());
 
+		$routing = RoutingRules::load();
+		if ( $routing->isEnabled() && RoutingRules::BASIS_CURRENCY === $routing->getBasis() ) {
+			$airwallexElementConfiguration['disableAutoCurrencyConversion'] = true;
+		}
+
 
 		$airwallexRedirectElScriptData = [
 				'elementType' => 'dropIn',
@@ -187,6 +196,7 @@ class Main extends WC_Payment_Gateway {
 				'containerId' => 'airwallex-drop-in',
 				'orderId' => $orderId,
 				'paymentIntentId' => $paymentIntentId,
+				'sessionId' => CheckoutFunnelLog::sessionIdFromOrder( $order ),
 		];
 		wp_send_json([
 				'success' => true,
@@ -200,16 +210,26 @@ class Main extends WC_Payment_Gateway {
 
 	public function getApmData() {
 		check_ajax_referer('wc-airwallex-get-apm-data', 'security');
+		$this->bindPreviewAccount();
+
+		$data = [
+			'active_logos' => $this->getActivePaymentLogosArray(),
+			'active_names' => $this->get_option('methods', []),
+			'max_number_of_logos' => $this->max_number_of_logos,
+		];
+
+		// The full catalogue and the setup tip are only rendered by the admin
+		// settings screen. Checkout visitors reach this endpoint while logged
+		// out, so they only receive the active set they actually display.
+		if ( current_user_can( 'manage_woocommerce' ) ) {
+			$data['all_logos'] = $this->getPaymentLogos();
+			$data['all_names'] = $this->getPaymentMethods();
+			$data['active_tip'] = __("There are additional steps to set up this payment method. Please refer to the installation guide for more details.", "airwallex-online-payments-gateway");
+		}
+
 		wp_send_json([
 			'success' => true,
-			'data' => [
-				'active_logos' => $this->getActivePaymentLogosArray(),
-				'active_names' => $this->get_option('methods', []),
-				'max_number_of_logos' => $this->max_number_of_logos,
-				'all_logos' => $this->getPaymentLogos(),
-				'all_names' => $this->getPaymentMethods(),
-				'active_tip' => __("There are additional steps to set up this payment method. Please refer to the installation guide for more details.", "airwallex-online-payments-gateway")
-			],
+			'data' => $data,
 		]);
 	}
 
@@ -324,15 +344,20 @@ class Main extends WC_Payment_Gateway {
 
 			$this->recordAirwallexGatewayOnOrder( $order );
 
+			// Activate the routed account before looking up the customer, so the
+			// customer id belongs to the same account as the Payment Intent.
+			$client = ClientFactory::forCheckout( $order );
+
 			$airwallexCustomerId = null;
 			$orderService        = new OrderService();
 			$isSubscription      = $orderService->containsSubscription( $order->get_id() );
-			if ( $order->get_customer_id( '' ) || $isSubscription ) {
-				$airwallexCustomerId = $orderService->getAirwallexCustomerId( get_current_user_id() );
+			$currentUserId       = get_current_user_id();
+			if ( $currentUserId > 0 && (int) $order->get_customer_id( '' ) === $currentUserId ) {
+				$airwallexCustomerId = $orderService->getAirwallexCustomerIdForOrder( $currentUserId, $order );
 			}
 
 			$this->logService->debug( __METHOD__ . ' - before create intent', array( 'orderId' => $order_id ) );
-			$paymentIntent             = CardClient::getInstance()->createPaymentIntent( $order->get_total(), $order->get_id(), $this->is_submit_order_details(), $airwallexCustomerId, 'apm' );
+			$paymentIntent             = $client->createPaymentIntent( $order->get_total(), $order->get_id(), $this->is_submit_order_details(), $airwallexCustomerId, 'apm' );
 			/** @var StructPaymentIntent $paymentIntent */
 			if ( $paymentIntent->isAuthorized() || $paymentIntent->isCaptured() ) {
 				return [
@@ -370,7 +395,7 @@ class Main extends WC_Payment_Gateway {
 	}
 
 	public function subscription_payment_information( $paymentMethodName, $subscription ) {
-		$customerId = $subscription->get_customer_id();
+		$customerId = (int) $subscription->get_customer_id( '' );
 		if ( $subscription->get_payment_method() !== $this->id || ! $customerId ) {
 			return $paymentMethodName;
 		}
@@ -507,6 +532,7 @@ class Main extends WC_Payment_Gateway {
 			$orderId = $order->get_id();
 
 			$paymentIntentId = $order->get_meta(OrderService::META_KEY_INTENT_ID);
+			ClientFactory::forOrder( $order );
 			/** @var StructPaymentIntent $paymentIntent */
 			$paymentIntent = (new RetrievePaymentIntent())->setPaymentIntentId($paymentIntentId)->send();
 			$paymentIntentClientSecret = $paymentIntent->getClientSecret();

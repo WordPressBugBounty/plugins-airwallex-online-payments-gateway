@@ -14,6 +14,18 @@
 	width: 100% !important;
 }
 
+#airwallex-card.awx-card-invalid,
+.cvc-container.awx-card-invalid {
+	border-color: #d63638;
+	box-shadow: 0 0 0 1px #d63638;
+}
+
+#airwallex-card-error {
+	color: #d63638;
+	font-size: 13px;
+	margin-top: 4px;
+}
+
 label[for="payment_method_airwallex_card"] > img, .airwallex-card-icon{
 	max-height: 1.5em;
 }

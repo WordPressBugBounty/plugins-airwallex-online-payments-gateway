@@ -2,6 +2,7 @@ import { getSetting } from '@woocommerce/settings';
 import { __ } from '@wordpress/i18n';
 import { useEffect, useState } from 'react';
 import { getApmData } from './api';
+import { registerBlockCheckoutFunnel } from '../../assets/js/checkout-funnel';
 import type { BlockMethodSettings, PaymentMethodComponentProps } from '../types/blocks';
 
 const settings: BlockMethodSettings = getSetting<BlockMethodSettings>('airwallex_main_data', {});
@@ -52,8 +53,9 @@ const AirwallexLabelDropIn       = (props: AirwallexLabelProps) => {
 	);
 }
 
-const AirwallexContentDropIn     = () => {
+const AirwallexContentDropIn     = (props: Partial<PaymentMethodComponentProps>) => {
 	const { logos, maxInlineLogoCount } = useLogos();
+	useEffect(() => registerBlockCheckoutFunnel('apm', props), []);
 
 	return Object.keys(logos).length > maxInlineLogoCount ? (
 		<>

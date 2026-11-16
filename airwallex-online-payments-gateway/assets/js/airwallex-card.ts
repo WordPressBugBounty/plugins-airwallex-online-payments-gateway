@@ -2,6 +2,9 @@ import type { Payment } from '@airwallex/components-sdk';
 
 import { initAirwallex } from "./utils";
 import { getCardData } from "./api";
+import { savedCardsCheckoutField } from "../../client/blocks/card/saved-card-routing";
+import { fieldErrorMessage, readCardFieldDetail, readCompletedFlag, type CardFieldDetail, type CardFieldState } from "../../client/blocks/card/card-field";
+import { attachCheckoutSessionField, logBrowserConfirm, logFailure, track, trackMethodSelected, trackRendered, EVENTS } from "./checkout-funnel";
 
 interface AirwallexCardToken {
     id: string;
@@ -31,6 +34,14 @@ interface CardCheckoutResult {
 
 /** global awxCommonData, awxEmbeddedCardData */
 jQuery(function ($) {
+    const isBlockCheckoutPage = (): boolean =>
+        Boolean(document.querySelector('.wc-block-checkout, .wp-block-woocommerce-checkout')) &&
+        !document.querySelector('form.checkout, #order_review, #add_payment_method');
+
+    if (isBlockCheckoutPage()) {
+        return;
+    }
+
     const {
         env,
         locale,
@@ -70,6 +81,7 @@ jQuery(function ($) {
     }
 
     let tokens: Record<string, AirwallexCardToken> = {};
+    let loadedTokenSignal: string | null = null;
     // SDK Element instances, typed via `@airwallex/components-sdk`'s
     // `Payment.*ElementType` (type-only import; the runtime comes from
     // the CDN-loaded `elements.bundle.min.js`). Pattern C: keep methods
@@ -85,10 +97,133 @@ jQuery(function ($) {
         mount(domElement: string, options?: { autoCapture?: boolean }): null | HTMLElement;
     };
     let cvcElement: CvcElement | undefined;
+    let cvcReadyPromise: Promise<void> = Promise.resolve();
     let airwallexSlimCard: Payment.CardElementType | undefined;
     let isCVCCompleted = true;
+    let cardField: CardFieldState = { completed: false, errorMessage: '' };
+    let boundCardNode: HTMLElement | null = null;
+
+    const selectedSavedCardId = (): string => $('input[name="save-card"]:checked').attr('id') || '';
+
+    const markCardInvalid = (invalid: boolean): void => {
+        document.getElementById('airwallex-card')?.classList.toggle('awx-card-invalid', invalid);
+    };
+
+    const setCardInlineError = (message: string): void => {
+        const card = document.getElementById('airwallex-card');
+        if (!card) {
+            return;
+        }
+        const existing = document.getElementById('airwallex-card-error');
+        if (!message) {
+            existing?.remove();
+            return;
+        }
+        const error = existing ?? document.createElement('div');
+        error.id = 'airwallex-card-error';
+        error.setAttribute('role', 'alert');
+        error.textContent = message;
+        if (!existing) {
+            card.insertAdjacentElement('afterend', error);
+        }
+    };
+
+    const markCvcInvalid = (tokenId: string, invalid: boolean): void => {
+        document.getElementById(tokenId + '-cvc')?.classList.toggle('awx-card-invalid', invalid);
+    };
+
+    const showFieldError = (message: string): void => {
+        const useAlert = Boolean(awxEmbeddedCardData.isAccountPage)
+            || (Boolean(awxCommonData.isOrderPayPage) && window.location.search.includes('change_payment_method'));
+        if (useAlert) {
+            const alert = $('.awx-alert');
+            if (alert.length) {
+                alert.find('.body').text(message);
+                alert.removeClass('awx-hidden').show();
+                return;
+            }
+        }
+        AirwallexClient.displayCheckoutError(awxCheckoutForm, message);
+    };
+
+    const savedCardError = (): string => {
+        const tokenId = selectedSavedCardId();
+        if (!tokenId || awxEmbeddedCardData.isSkipCVCEnabled || tokens?.[tokenId]?.is_hide_cvc_element || isCVCCompleted) {
+            return '';
+        }
+        return awxEmbeddedCardData.CVCIsNotCompletedMessage;
+    };
+
+    const clearCardFieldError = (): void => {
+        markCardInvalid(false);
+        setCardInlineError('');
+    };
+
+    const syncCardField = (detail: CardFieldDetail | undefined | null, when: 'input' | 'blur'): void => {
+        const next = readCardFieldDetail(detail, cardField);
+        if (next) {
+            cardField = next;
+        }
+        if (selectedSavedCardId()) {
+            return;
+        }
+        if (when === 'input' || !next || cardField.completed) {
+            clearCardFieldError();
+            return;
+        }
+        const message = fieldErrorMessage(cardField, incompleteMessage, false);
+        setCardInlineError(message);
+        markCardInvalid(Boolean(message));
+    };
+
+    const blockIncompletePayment = (): boolean => {
+        const tokenId = selectedSavedCardId();
+        if (!tokenId && !document.getElementById('airwallex-card')) {
+            return false;
+        }
+        const message = tokenId
+            ? savedCardError()
+            : fieldErrorMessage(cardField, incompleteMessage, true);
+        if (tokenId) {
+            markCvcInvalid(tokenId, Boolean(message));
+        } else {
+            markCardInvalid(Boolean(message));
+            if (message) {
+                try {
+                    airwallexSlimCard?.focus();
+                } catch (err) {
+                    console.warn(err);
+                }
+            }
+        }
+        if (!message) {
+            return false;
+        }
+        showFieldError(message);
+        return true;
+    };
+
+    const bindCardFieldEvents = (): void => {
+        const node = document.getElementById('airwallex-card');
+        if (!node || node === boundCardNode) {
+            return;
+        }
+        boundCardNode = node;
+        cardField = { completed: false, errorMessage: '' };
+        clearCardFieldError();
+        node.addEventListener('onChange', (event: Event) => {
+            syncCardField((event as CustomEvent<CardFieldDetail>).detail, 'input');
+        });
+        node.addEventListener('onBlur', (event: Event) => {
+            syncCardField((event as CustomEvent<CardFieldDetail>).detail, 'blur');
+        });
+        node.addEventListener('onFocus', clearCardFieldError);
+    };
 
     const initCardElement = (): void => {
+        if (isBlockCheckoutPage() || !document.getElementById('airwallex-card')) {
+            return;
+        }
         const allowedCardNetworks: Payment.CardNetwork[] = ['discover', 'visa', 'mastercard', 'maestro', 'unionpay', 'amex', 'jcb', 'diners'];
         // `Payment.InputStyle.base` is declared as `PseudoClassStyle &
         // CSSProperties`; TS rejects the nested `'::placeholder'` object
@@ -112,11 +247,30 @@ jQuery(function ($) {
             style: elementStyle,
         })!;
 
+        let mountedCardContainer = document.getElementById('airwallex-card');
         airwallexSlimCard.mount('airwallex-card');
+        airwallexSlimCard.on('change', (event) => {
+            syncCardField(event.detail, 'input');
+        });
+        airwallexSlimCard.on('blur', (event) => {
+            syncCardField(event.detail, 'blur');
+        });
+        airwallexSlimCard.on('focus', () => {
+            clearCardFieldError();
+        });
+        trackRendered('card');
+        trackMethodSelected('card');
         setInterval(function () {
-            if (document.getElementById('airwallex-card') && !document.querySelector('#airwallex-card iframe')) {
+            const container = document.getElementById('airwallex-card');
+            if (container && !document.querySelector('#airwallex-card iframe')) {
+                const containerReplaced = container !== mountedCardContainer;
                 try {
+                    bindCardFieldEvents();
                     airwallexSlimCard!.mount('airwallex-card');
+                    mountedCardContainer = container;
+                    if (containerReplaced) {
+                        trackRendered('card');
+                    }
                 } catch(e) {
                     console.warn(e);
                 }
@@ -155,6 +309,13 @@ jQuery(function ($) {
     };
 
     $('form.checkout').on('checkout_place_order_airwallex_card',  function (this: HTMLFormElement) {
+        if (blockIncompletePayment()) {
+            return false;
+        }
+
+        track(EVENTS.SUBMITTED, { payment_method: 'card' });
+        attachCheckoutSessionField(this, 'card');
+
         const $form = $(this);
 
         $form.addClass( 'processing' );
@@ -219,6 +380,7 @@ jQuery(function ($) {
             url: awxEmbeddedCardData.getCustomerClientSecretAjaxUrl,
             data: {
                 security: awxEmbeddedCardData.getCustomerClientSecretNonce,
+                order_id: awxEmbeddedCardData.changePaymentMethodOrderId || '',
             },
         });
         return await Airwallex!.createPaymentConsent({
@@ -233,6 +395,11 @@ jQuery(function ($) {
 
     $(document.body).on('click', '#place_order', async function (event: JQuery.Event) {
         if ($('input[name="payment_method"]:checked').val() !== 'airwallex_card') {
+            return;
+        }
+
+        if (blockIncompletePayment()) {
+            event.preventDefault();
             return;
         }
 
@@ -251,7 +418,7 @@ jQuery(function ($) {
                 if (e?.code === 'resource_already_exists') {
                     msg = awxEmbeddedCardData.resourceAlreadyExistsMessage;
                 }
-                $(".awx-alert .body").html(msg);
+                $(".awx-alert .body").text(msg || '');
                 alert.removeClass('awx-hidden').show();
                 $("#payment").unblock();
                 return;
@@ -288,7 +455,7 @@ jQuery(function ($) {
                 } catch (err) {
                     const e = err as { message?: string };
                     const msg = e?.message;
-                    $(".awx-alert .body").html(msg as string);
+                    $(".awx-alert .body").text(msg || '');
                     alert.removeClass('awx-hidden').show();
                     $('#place_order').prop('disabled', false);
                     return;
@@ -297,6 +464,8 @@ jQuery(function ($) {
             }
 
             airwallexCheckoutBlock(awxCheckoutForm);
+            track(EVENTS.SUBMITTED, { payment_method: 'card' });
+            attachCheckoutSessionField('#order_review', 'card');
             $.ajax({
                 type: 'POST',
                 data: getPostData( $("#order_review").serialize() ),
@@ -372,6 +541,7 @@ jQuery(function ($) {
                         next_triggered_by: 'merchant'
                     };
                 }
+                await cvcReadyPromise;
                 await cvcElement!.confirm(confirmData);
             } else if (result.createConsent) {
                 await Airwallex!.confirmPaymentIntent({
@@ -438,10 +608,12 @@ jQuery(function ($) {
                     }
                 });
 
+                logFailure('card', e?.message);
                 return;
             }
         }
 
+        logBrowserConfirm(result.paymentIntent, 'card');
         let targetConfirmationUrl = getConfirmationUrl(confirmationUrl, result.orderId!, result.paymentIntent!, result.orderKey);
         if (result.tokenId) {
             targetConfirmationUrl += "&token_id=" + parseInt(String(result.tokenId), 10);
@@ -454,8 +626,12 @@ jQuery(function ($) {
     }
 
     const resetSaveCardUI = function (): void {
+        $('#airwallex-card, .cvc-container').removeClass('awx-card-invalid');
+        setCardInlineError('');
         $(".airwallex-container .new-card, .save-card input").removeAttr("checked");
-        $(".airwallex-container .save-card input").removeAttr("checked");
+        $('input[name="save-card"], .airwallex-container .save-card input')
+            .prop("checked", false)
+            .removeAttr("checked");
         $(".airwallex-container .awx-new-card-title, #airwallex-card, .line.save, .cvc-title, .cvc-container").hide();
         $('.airwallex-container .save-card label').css('font-weight', 400);
     };
@@ -463,7 +639,7 @@ jQuery(function ($) {
     $(document).on('change', 'input[name="save-card"]', function(this: HTMLInputElement) {
         resetSaveCardUI();
         $(this).prop('checked', true);
-        $("#airwallex-new-card").removeAttr("checked");
+        $("#airwallex-new-card").prop("checked", false).removeAttr("checked");
         $(".cvc-title, .cvc-container").hide();
 
         $('.airwallex-container label').css('font-weight', 400);
@@ -479,6 +655,13 @@ jQuery(function ($) {
         let cvcLength = 3;
         if (['amex', 'american express'].includes(tokens?.[tokenId]?.type?.toLowerCase())) {
             cvcLength = 4;
+        }
+        if (!airwallexSlimCard) {
+            Airwallex?.init({
+                env,
+                locale,
+                origin: window.location.origin,
+            } as Parameters<NonNullable<typeof window.Airwallex>['init']>[0]);
         }
         if (cvcElement) {
             Airwallex!.destroyElement('cvc');
@@ -499,13 +682,24 @@ jQuery(function ($) {
             cvcLength
         }) as CvcElement;
         cvcElement.mount(tokenId + '-cvc', { autoCapture });
+        cvcReadyPromise = document.getElementById(tokenId + '-cvc')?.querySelector('iframe')
+            ? new Promise<void>((resolve) => {
+                cvcElement?.on('ready', () => resolve());
+                setTimeout(resolve, 3000);
+            })
+            : Promise.resolve();
         isCVCCompleted = true;
         if (!tokens?.[tokenId]?.is_hide_cvc_element) {
             isCVCCompleted = false;
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            cvcElement.on('change', (event: any) => {
-                isCVCCompleted = event.detail.complete;
-            })
+            const onCvcChange = (event: { detail?: { completed?: boolean; complete?: boolean } }): void => {
+                isCVCCompleted = readCompletedFlag(event.detail, isCVCCompleted);
+                markCvcInvalid(tokenId, false);
+            };
+            cvcElement.on('change', onCvcChange);
+            cvcElement.on('blur', onCvcChange);
+            cvcElement.on('focus', () => {
+                markCvcInvalid(tokenId, false);
+            });
         }
     });
 
@@ -526,46 +720,94 @@ jQuery(function ($) {
             return;
         }
 
-        if (!tokens || !Object.keys(tokens).length) {
+        const checkoutTokenSignal = (): { billingCountry: string; shippingCountry: string; currency: string; tokenSignal: string } => {
+            const routingCountryField = savedCardsCheckoutField(awxEmbeddedCardData.routing);
+            if (routingCountryField === 'billing_country') {
+                const billingCountry = String($('#billing_country').val() || '');
+                return { billingCountry, shippingCountry: '', currency: '', tokenSignal: `billing:${billingCountry}` };
+            }
+            if (routingCountryField === 'shipping_country') {
+                const shipToDifferentAddress = $('#ship-to-different-address-checkbox').is(':checked');
+                const shippingCountry = shipToDifferentAddress
+                    ? String($('#shipping_country').val() || '')
+                    : String($('#billing_country').val() || '');
+                return { billingCountry: '', shippingCountry, currency: '', tokenSignal: `shipping:${shippingCountry}` };
+            }
+            const currency = awxEmbeddedCardData.routing?.basis === 'currency' ? String(awxEmbeddedCardData.currency || '') : '';
+            return { billingCountry: '', shippingCountry: '', currency, tokenSignal: 'static' };
+        };
+        const savedCardRequest = checkoutTokenSignal();
+        let tokenListChanged = false;
+
+        if (loadedTokenSignal !== savedCardRequest.tokenSignal) {
             airwallexCheckoutBlock('#payment');
-            const res = await $.ajax({
+            const savedTokensResponse = await $.ajax({
                 type: 'GET',
                 url: awxEmbeddedCardData.getTokensAjaxUrl,
                 data: {
                     security: awxEmbeddedCardData.getTokensNonce,
+                    billing_country: savedCardRequest.billingCountry,
+                    shipping_country: savedCardRequest.shippingCountry,
+                    currency: savedCardRequest.currency,
                 },
             });
             $("#payment").unblock();
-            tokens = res.tokens;
+            if (checkoutTokenSignal().tokenSignal !== savedCardRequest.tokenSignal) {
+                return;
+            }
+            tokens = savedTokensResponse?.tokens || {};
+            if (savedTokensResponse?.success !== false) {
+                tokenListChanged = loadedTokenSignal !== savedCardRequest.tokenSignal;
+                loadedTokenSignal = savedCardRequest.tokenSignal;
+            }
         }
 
         $(".payment_method_airwallex_card .wc-awx-checkbox-spinner").hide();
         if (!tokens || !Object.keys(tokens).length) {
+            // Routing can empty this list after it was rendered - changing the
+            // country moves checkout to an account that holds none of these
+            // cards. Leaving the old rows in place keeps a stale token checked,
+            // and getPostData would still submit it for the server to reject,
+            // so clear them and fall back to the new-card form.
+            $(".airwallex-container .save-cards").empty();
+            resetSaveCardUI();
             $(".airwallex-container").removeClass('awx-hidden').show();
             $(".airwallex-container .new-card").hide();
+            $(".awx-new-card-title, #airwallex-card, .line.save").show();
             return;
         }
-        let tokensHtml = '';
+        if (!tokenListChanged && $(".airwallex-container .save-cards").children().length) {
+            return;
+        }
+        const $saveCardsContainer = $(".airwallex-container .save-cards").empty();
         for (const token of Object.values(tokens)) {
-            let logoIndex = token.type.toLowerCase().replace(/\s+/g, "");
+            let logoIndex = String(token.type || '').toLowerCase().replace(/\s+/g, "");
             if (logoIndex === 'americanexpress') logoIndex = 'amex';
             if (logoIndex === 'dinersclub') logoIndex = 'diners';
-            tokensHtml += `       
-                <div class="save-card save-card-${token.id}">
-                    <div class="save-card-information line">
-                        <input type="radio" name="save-card" id="${token.id}"> 
-                        <label for="${token.id}">
-                            <span>${token.formatted_type} •••• ${token.last4} (expires ${token.expiry_month}/${token.expiry_year.slice(-2)})</span> 
-                            <img style="display: none;" data-type="${'card_' + logoIndex}" class="airwallex-card-icon" alt="Credit Card">
-                        </label> 
-                    </div>
-                    <div class="cvc-title" style="display: none;">Security code</div>   
-                    <div id="${token.id}-cvc" class="cvc-container" style="display: none;"></div>    
-                </div>
-            `;
+            const tokenId = String(token.id);
+            const expiryYearShort = String(token.expiry_year || '').slice(-2);
+            const $cardRow = $('<div></div>').addClass(`save-card save-card-${tokenId}`);
+            const $infoLine = $('<div class="save-card-information line"></div>');
+            const $radio = $('<input type="radio" name="save-card">').attr('id', tokenId);
+            const $label = $('<label></label>').attr('for', tokenId);
+            const $span = $('<span></span>').text(
+                `${token.formatted_type} •••• ${token.last4} (expires ${token.expiry_month}/${expiryYearShort})`,
+            );
+            const $img = $('<img style="display: none;" class="airwallex-card-icon" alt="Credit Card">').attr(
+                'data-type',
+                'card_' + logoIndex,
+            );
+            $label.append($span, ' ', $img);
+            $infoLine.append($radio, ' ', $label);
+            const $cvcTitle = $('<div class="cvc-title" style="display: none;">Security code</div>');
+            const $cvcContainer = $('<div class="cvc-container" style="display: none;"></div>').attr(
+                'id',
+                `${tokenId}-cvc`,
+            );
+            $cardRow.append($infoLine, $cvcTitle, $cvcContainer);
+            $saveCardsContainer.append($cardRow);
         }
         $(".airwallex-container").removeClass('awx-hidden').show();
-        $(".airwallex-container .save-cards").html(tokensHtml);
         $(".airwallex-container .new-card").removeClass('awx-hidden').show();
         $('input[name="save-card"]').first().trigger('click');
 
@@ -602,11 +844,14 @@ jQuery(function ($) {
             const keys = Object.keys(logos || {});
             if (!keys.length) return;
 
-            const logosHtml = keys
-                .map(key => `<img src="${logos![key]}" class="airwallex-card-icon" title="${key}">`)
-                .join('');
+            const logoElements = keys.map(key =>
+                $('<img class="airwallex-card-icon">')
+                    .attr('src', logos![key])
+                    .attr('title', key)
+                    .get(0)!
+            );
 
-            $cardLogoElement.replaceWith(logosHtml);
+            $cardLogoElement.replaceWith(logoElements);
         };
 
         if (cachedCardLogos) {
@@ -622,10 +867,6 @@ jQuery(function ($) {
     };
 
     $(document).on('updated_checkout', showCardLogos);
-
-    // `incompleteMessage` is destructured for parity with the original
-    // file (kept reachable for future card-incomplete handling) but
-    // currently unused; reference it once so TS doesn't flag the
-    // destructure as dead.
-    void incompleteMessage;
+    bindCardFieldEvents();
+    $(document).on('updated_checkout', bindCardFieldEvents);
 });

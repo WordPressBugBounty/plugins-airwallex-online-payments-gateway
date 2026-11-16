@@ -12,6 +12,7 @@ use Airwallex\Services\Util;
 use Exception;
 use WC_Data_Store;
 use WC_Checkout;
+use WC_Tax;
 use WC_Validation;
 use Airwallex\Services\OrderService;
 
@@ -155,13 +156,31 @@ class OrderController {
 		$product_id = isset( $_POST['product_id'] ) ? absint( $_POST['product_id'] ) : 0;
 		$qty        = ! isset( $_POST['qty'] ) ? 1 : absint( $_POST['qty'] );
 		$product    = wc_get_product( $product_id );
-		if ( ! $product ) {
+		if ( ! $this->isEstimateProductReadable( $product ) ) {
 			wp_send_json( array(
 				'success' => false,
 				'message' => __( 'Unable to add this product to the cart.', 'airwallex-online-payments-gateway' ),
 			) );
 		}
 		$product_type = $product->get_type();
+
+		$variation_id = 0;
+		$attributes   = array();
+		$addVariation = ( 'variable' === $product_type || 'variable-subscription' === $product_type ) && isset( $_POST['attributes'] );
+		if ( $addVariation ) {
+			// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- wc_clean() recursively sanitizes the array, but the sniff doesn't recognize it.
+			$attributes = wc_clean( wp_unslash( $_POST['attributes'] ) );
+
+			$data_store   = WC_Data_Store::load( 'product' );
+			$variation_id = $data_store->find_matching_product_variation( $product, $attributes );
+			$variation    = $variation_id ? wc_get_product( $variation_id ) : false;
+			if ( ! $this->isEstimateProductReadable( $variation ) ) {
+				wp_send_json( array(
+					'success' => false,
+					'message' => __( 'Unable to add this product to the cart.', 'airwallex-online-payments-gateway' ),
+				) );
+			}
+		}
 
 		if ( ! defined( 'WOOCOMMERCE_CART' ) ) {
 			define( 'WOOCOMMERCE_CART', true );
@@ -172,18 +191,20 @@ class OrderController {
 		// First empty the cart to prevent wrong calculation.
 		WC()->cart->empty_cart();
 
-		if ( ( 'variable' === $product_type || 'variable-subscription' === $product_type ) && isset( $_POST['attributes'] ) ) {
-			// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- wc_clean() recursively sanitizes the array, but the sniff doesn't recognize it.
-			$attributes = wc_clean( wp_unslash( $_POST['attributes'] ) );
-
-			$data_store   = WC_Data_Store::load( 'product' );
-			$variation_id = $data_store->find_matching_product_variation( $product, $attributes );
-
-			WC()->cart->add_to_cart( $product->get_id(), $qty, $variation_id, $attributes );
+		$added = false;
+		if ( $addVariation ) {
+			$added = WC()->cart->add_to_cart( $product->get_id(), $qty, $variation_id, $attributes );
 		}
 
 		if ( 'simple' === $product_type || 'subscription' === $product_type ) {
-			WC()->cart->add_to_cart( $product->get_id(), $qty );
+			$added = WC()->cart->add_to_cart( $product->get_id(), $qty );
+		}
+
+		if ( ! $added ) {
+			wp_send_json( array(
+				'success' => false,
+				'message' => __( 'Unable to add this product to the cart.', 'airwallex-online-payments-gateway' ),
+			) );
 		}
 
 		WC()->cart->calculate_totals();
@@ -213,17 +234,23 @@ class OrderController {
 			die;
 		}
 
-		$orderIdInSession = (int)WC()->session->get( 'airwallex_order');
-		$currentUserId = get_current_user_id();
-		if (($currentUserId && $order->get_user_id() !== $currentUserId)
-			|| (!$currentUserId && $order->get_id() !== $orderIdInSession)) {
+		$orderIdInSession = (int) WC()->session->get( 'airwallex_order' );
+		$currentUserId    = get_current_user_id();
+		$orderUserId      = (int) $order->get_customer_id( '' );
+		if ( ( ( $currentUserId > 0 || $orderUserId > 0 ) && $orderUserId !== $currentUserId )
+			|| ( $currentUserId <= 0 && (int) $order->get_id() !== $orderIdInSession ) ) {
 			$data['success'] = false;
 			$data['message'] = __( 'This order must belong to the current user.', 'airwallex-online-payments-gateway' );
 			wp_send_json( $data );			
 			die;
 		}
 
-		OrderService::getInstance()->setTemporaryOrderStateAfterDecline($order);
+		if ( ! OrderService::getInstance()->setTemporaryOrderStateAfterDecline( $order ) ) {
+			$data['success'] = false;
+			$data['message'] = __( 'Unable to update the order after the payment was declined.', 'airwallex-online-payments-gateway' );
+			wp_send_json( $data );
+			die;
+		}
 		$data['success'] = true;
 		wp_send_json( $data );
 	}
@@ -860,6 +887,8 @@ class OrderController {
 	}
 
 	public function getStoreCurrency() {
+		check_ajax_referer( 'wc-airwallex-lpm-get-store-currency', 'security' );
+
 		wp_send_json([
 			'success' => true,
 			'currency' => get_woocommerce_currency()

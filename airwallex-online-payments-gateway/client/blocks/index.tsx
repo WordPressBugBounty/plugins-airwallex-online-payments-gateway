@@ -6,6 +6,7 @@ import { airwallexPOSOption } from './airwallex-pos';
 import { airwallexExpressCheckoutOption } from './airwallex-express-checkout';
 import { airwallexKlarnaOption } from './localPaymentMethods/airwallex-klarna';
 import { airwallexAfterpayOption } from './localPaymentMethods/airwallex-afterpay';
+import SavedCardRoutingFilter from './card/saved-card-filter';
 import { registerPlugin } from '@wordpress/plugins';
 import { ExperimentalOrderMeta } from '@woocommerce/blocks-checkout';
 import { __ } from '@wordpress/i18n';
@@ -70,6 +71,11 @@ const renderCurrencySwitching = () => {
 
 registerPlugin('airwallex-lpm', {
     render: renderCurrencySwitching,
+    scope: 'woocommerce-checkout',
+});
+
+registerPlugin('airwallex-saved-cards', {
+    render: SavedCardRoutingFilter,
     scope: 'woocommerce-checkout',
 });
 

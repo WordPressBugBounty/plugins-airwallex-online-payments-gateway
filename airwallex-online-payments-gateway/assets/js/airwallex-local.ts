@@ -61,10 +61,33 @@ const AirwallexClientImpl = {
 		// directly; cast through one of the variants. Runtime accepts both.
 		const checkout_form: JQuery = jQuery(form as string);
 		jQuery('.woocommerce-NoticeGroup-checkout, .woocommerce-error, .woocommerce-message').remove();
-		if (msg.indexOf('class="woocommerce-error"') === -1) {
-			msg = "<ul class=\"woocommerce-error\"><li>" + msg + "</li></ul>";
+		const noticeGroup = jQuery('<div class="woocommerce-NoticeGroup woocommerce-NoticeGroup-checkout"></div>');
+		const errorList = jQuery('<ul class="woocommerce-error"></ul>');
+		const rawMessage = String(msg ?? '');
+		if (
+			(rawMessage.indexOf('woocommerce-error') !== -1 || rawMessage.indexOf('wc-block-components-notice-banner') !== -1) &&
+			typeof DOMParser !== 'undefined'
+		) {
+			const parsed = new DOMParser().parseFromString(rawMessage, 'text/html');
+			const items = Array.from(
+				parsed.querySelectorAll('li, .wc-block-components-notice-banner__content')
+			);
+			if (items.length) {
+				items.forEach(item => {
+					const text = (item.textContent || '').trim();
+					if (text) {
+						errorList.append(jQuery('<li></li>').text(text));
+					}
+				});
+			}
+			if (!errorList.children().length) {
+				errorList.append(jQuery('<li></li>').text((parsed.body.textContent || rawMessage).trim()));
+			}
+		} else {
+			errorList.append(jQuery('<li></li>').text(rawMessage));
 		}
-		checkout_form.prepend('<div class="woocommerce-NoticeGroup woocommerce-NoticeGroup-checkout">' + msg + '</div>');
+		noticeGroup.append(errorList);
+		checkout_form.prepend(noticeGroup);
 		checkout_form.removeClass('processing').unblock();
 		checkout_form.find('.input-text, select, input:checkbox').trigger('validate').blur();
 		let scrollElement: JQuery = jQuery('.woocommerce-NoticeGroup-updateOrderReview, .woocommerce-NoticeGroup-checkout');

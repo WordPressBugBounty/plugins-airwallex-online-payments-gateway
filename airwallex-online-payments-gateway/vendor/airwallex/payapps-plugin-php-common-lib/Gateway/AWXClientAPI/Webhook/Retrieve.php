@@ -4,6 +4,7 @@ namespace Airwallex\PayappsPlugin\CommonLibrary\Gateway\AWXClientAPI\Webhook;
 
 use Airwallex\PayappsPlugin\CommonLibrary\Gateway\AWXClientAPI\AbstractApi;
 use Airwallex\PayappsPlugin\CommonLibrary\Struct\Webhook;
+use Airwallex\PayappsPlugin\CommonLibrary\Util\UrlHelper;
 
 class Retrieve extends AbstractApi
 {
@@ -25,7 +26,7 @@ class Retrieve extends AbstractApi
      */
     protected function getUri(): string
     {
-        return 'webhooks/' . $this->id;
+        return 'webhooks/' . UrlHelper::pathSegment($this->id);
     }
 
     /**

@@ -2,6 +2,8 @@
 
 namespace Airwallex\Services;
 
+use Airwallex\Account\AccountRepository;
+use Airwallex\Account\ConnectedAccount;
 use Airwallex\Client\CardClient;
 use Airwallex\PayappsPlugin\CommonLibrary\Util\UrlHelper;
 use Exception;
@@ -19,7 +21,13 @@ class Util {
 	const SIGNATURE_MAX_AGE_MS = 300000;
 
 	public static function guestNonceUserId( $userId, $action ) {
-		if ( $userId || ! is_string( $action ) || 0 !== strpos( $action, 'wc-airwallex-express-checkout' ) ) {
+		if ( $userId || ! is_string( $action ) ) {
+			return $userId;
+		}
+		// Guest nonces for these actions are bound to the WooCommerce session so a
+		// nonce scraped from one visitor cannot be replayed against another.
+		$sessionBoundActions = array( 'wc-airwallex-update-order-status-after-payment-decline' );
+		if ( 0 !== strpos( $action, 'wc-airwallex-express-checkout' ) && ! in_array( $action, $sessionBoundActions, true ) ) {
 			return $userId;
 		}
 		if ( function_exists( 'WC' ) && WC()->session && WC()->session->has_session() ) {
@@ -167,8 +175,12 @@ class Util {
 	 * @return string API Key
 	 */
 	public static function getApiKey($env = '') {
-		$targetEnv = $env ? $env : Util::getEnvironment();
-		
+		$account = self::resolveDefaultAccount( $env );
+		if ( null !== $account ) {
+			return $account->getApiKey();
+		}
+		$targetEnv = $env ? $env : self::getEnvironment();
+
 		return self::isSandboxEnvironment( $targetEnv ) ? get_option( 'airwallex_api_key_demo', get_option( 'airwallex_api_key' ) ) : get_option( 'airwallex_api_key' );
 	}
 
@@ -178,7 +190,11 @@ class Util {
 	 * @return string Client id
 	 */
 	public static function getClientId($env = '') {
-		$targetEnv = $env ? $env : Util::getEnvironment();
+		$account = self::resolveDefaultAccount( $env );
+		if ( null !== $account ) {
+			return $account->getClientId();
+		}
+		$targetEnv = $env ? $env : self::getEnvironment();
 
 		return self::isSandboxEnvironment( $targetEnv ) ? get_option( 'airwallex_client_id_demo', get_option( 'airwallex_client_id' ) ) : get_option( 'airwallex_client_id' );
 	}
@@ -189,7 +205,11 @@ class Util {
 	 * @return string Webhook secret
 	 */
 	public static function getWebhookSecret($env = '') {
-		$targetEnv = $env ? $env : Util::getEnvironment();
+		$account = self::resolveDefaultAccount( $env );
+		if ( null !== $account ) {
+			return $account->getWebhookSecret();
+		}
+		$targetEnv = $env ? $env : self::getEnvironment();
 
 		return self::isSandboxEnvironment( $targetEnv ) ? get_option( 'airwallex_webhook_secret_demo', get_option( 'airwallex_webhook_secret' ) ) : get_option( 'airwallex_webhook_secret' );
 	}
@@ -258,7 +278,11 @@ class Util {
 	 * @return string Account id
 	 */
 	public static function getAccountId($env = '') {
-		$targetEnv = $env ? $env : Util::getEnvironment();
+		$account = self::resolveDefaultAccount( $env );
+		if ( null !== $account ) {
+			return $account->getAccountId();
+		}
+		$targetEnv = $env ? $env : self::getEnvironment();
 
 		return self::isSandboxEnvironment( $targetEnv ) ? get_option( 'airwallex_account_id_demo', '' ) : get_option( 'airwallex_account_id', '' );
 	}
@@ -270,8 +294,45 @@ class Util {
 	 * @return string Account name
 	 */
 	public static function getAccountName($env = '') {
-		$targetEnv = $env ? $env : Util::getEnvironment();
+		$account = self::resolveDefaultAccount( $env );
+		if ( null !== $account ) {
+			return $account->getAccountName();
+		}
+		$targetEnv = $env ? $env : self::getEnvironment();
 
+		return self::isSandboxEnvironment( $targetEnv ) ? get_option( 'airwallex_account_name_demo', '' ) : get_option( 'airwallex_account_name', '' );
+	}
+
+	private static function resolveDefaultAccount( $env = '' ) {
+		$repository = new AccountRepository();
+		if ( ! $repository->registryExists() ) {
+			return null;
+		}
+		return $repository->getDefault( $env );
+	}
+
+	public static function getLegacyClientId( $env = '' ) {
+		$targetEnv = $env ? $env : self::getEnvironment();
+		return self::isSandboxEnvironment( $targetEnv ) ? get_option( 'airwallex_client_id_demo', get_option( 'airwallex_client_id' ) ) : get_option( 'airwallex_client_id' );
+	}
+
+	public static function getLegacyApiKey( $env = '' ) {
+		$targetEnv = $env ? $env : self::getEnvironment();
+		return self::isSandboxEnvironment( $targetEnv ) ? get_option( 'airwallex_api_key_demo', get_option( 'airwallex_api_key' ) ) : get_option( 'airwallex_api_key' );
+	}
+
+	public static function getLegacyWebhookSecret( $env = '' ) {
+		$targetEnv = $env ? $env : self::getEnvironment();
+		return self::isSandboxEnvironment( $targetEnv ) ? get_option( 'airwallex_webhook_secret_demo', get_option( 'airwallex_webhook_secret' ) ) : get_option( 'airwallex_webhook_secret' );
+	}
+
+	public static function getLegacyAccountId( $env = '' ) {
+		$targetEnv = $env ? $env : self::getEnvironment();
+		return self::isSandboxEnvironment( $targetEnv ) ? get_option( 'airwallex_account_id_demo', '' ) : get_option( 'airwallex_account_id', '' );
+	}
+
+	public static function getLegacyAccountName( $env = '' ) {
+		$targetEnv = $env ? $env : self::getEnvironment();
 		return self::isSandboxEnvironment( $targetEnv ) ? get_option( 'airwallex_account_name_demo', '' ) : get_option( 'airwallex_account_name', '' );
 	}
 
@@ -280,21 +341,32 @@ class Util {
 	 * 
 	 * @return array Merchant info
 	 */
+	public static function accountIdFromJwt( $token ) {
+		if ( ! is_string( $token ) || '' === $token ) {
+			return '';
+		}
+		$base64Codes = explode( '.', $token );
+		if ( empty( $base64Codes[1] ) ) {
+			return '';
+		}
+		$base64  = str_replace( '_', '/', str_replace( '-', '+', $base64Codes[1] ) );
+		$payload = base64_decode( $base64, true );
+		if ( false === $payload ) {
+			return '';
+		}
+		$decoded = json_decode( urldecode( $payload ), true );
+		return is_array( $decoded ) && ! empty( $decoded['account_id'] ) ? (string) $decoded['account_id'] : '';
+	}
+
 	public static function getMerchantInfoFromJwtToken() {
 		try {
 			$token = CardClient::getInstance()->getToken();
-			// decode JWT token
+			$accountId = self::accountIdFromJwt( is_string( $token ) ? $token : '' );
 			$merchantInfo = [];
-			$base64Codes  = explode('.', $token);
-			if (!empty($base64Codes[1])) {
-				$base64 = str_replace('_', '/', str_replace('-', '+', $base64Codes[1]));
-				
-				$decoded = json_decode(urldecode(base64_decode($base64)), true);
-			}
 
-			if (isset($decoded['account_id'])) {
+			if ( '' !== $accountId ) {
 				$merchantInfo = [
-					'accountId' => $decoded['account_id'],
+					'accountId' => $accountId,
 				];
 			}
 
@@ -361,7 +433,7 @@ class Util {
 				$data .= $characters[wp_rand( 0, $charactersLength - 1 )];
 			}
 		}
-    
+	
 		// Set the version to 0100 (4 in binary) to indicate it's a version 4 UUID.
 		$data[6] = chr( ord($data[6] ) & 0x0f | 0x40);
 		
@@ -400,14 +472,27 @@ class Util {
 	 * @return bool
 	 */
 	public static function isNewClient($env = '') {
-		return empty(Util::getApiKey($env)) || empty(Util::getClientId($env));
+		return empty(self::getApiKey($env)) || empty(self::getClientId($env));
+	}
+
+	/**
+	 * A fresh store has no credentials saved for either environment. Sandbox
+	 * options must be read on their own: getClientId( 'sandbox' ) falls back to
+	 * the production client id when the sandbox option is missing.
+	 *
+	 * @return bool
+	 */
+	public static function isFreshStore() {
+		$prodHasCredentials    = '' !== (string) get_option( 'airwallex_client_id', '' ) && '' !== (string) get_option( 'airwallex_api_key', '' );
+		$sandboxHasCredentials = '' !== (string) get_option( 'airwallex_client_id_demo', '' ) && '' !== (string) get_option( 'airwallex_api_key_demo', '' );
+		return ! $prodHasCredentials && ! $sandboxHasCredentials;
 	}
 
 	/**
 	 * Get the domain url
 	 */
 	public static function getDomainUrl($env = '') {
-		$targetEnv = $env ? $env : Util::getEnvironment();
+		$targetEnv = $env ? $env : self::getEnvironment();
 
 		$domainUrls = [
 			'staging' => 'https://staging.airwallex.com',
@@ -539,13 +624,17 @@ class Util {
 		return $headers;
 	}
 
+	public static function getConnectionTypeOptionKey( $env = '' ) {
+		return self::isSandboxEnvironment( $env ) ? 'airwallex_connection_type_demo' : 'airwallex_connection_type';
+	}
+
 	/**
 	 * Check whether the store is connected via connection flow
 	 * 
 	 * @return boolean
 	 */
-	public static function isConnectedViaConnectionFlow() {
-		return 'connection_flow' === get_option('airwallex_connection_type', '');
+	public static function isConnectedViaConnectionFlow( $env = '' ) {
+		return 'connection_flow' === get_option( self::getConnectionTypeOptionKey( $env ), '' );
 	}
 
 	/**
@@ -553,7 +642,7 @@ class Util {
 	 * 
 	 * @return boolean
 	 */
-	public static function isConnectedViaAPIKey() {
-		return 'api_key' === get_option('airwallex_connection_type', '');
+	public static function isConnectedViaAPIKey( $env = '' ) {
+		return 'api_key' === get_option( self::getConnectionTypeOptionKey( $env ), '' );
 	}
 }

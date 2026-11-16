@@ -2,9 +2,12 @@
 
 namespace Airwallex\Gateways;
 
+use Airwallex\Account\ClientFactory;
 use Airwallex\Client\CardClient;
 use Airwallex\PayappsPlugin\CommonLibrary\Gateway\PluginService\Log as RemoteLog;
 use Airwallex\Services\CacheService;
+use Airwallex\Services\CheckoutFunnelEvent;
+use Airwallex\Services\CheckoutFunnelLog;
 use Airwallex\Services\OrderService;
 use Airwallex\Services\Util;
 use WC_AJAX;
@@ -148,14 +151,19 @@ abstract class AirwallexGatewayLocalPaymentMethod extends AbstractAirwallexGatew
 
             $this->recordAirwallexGatewayOnOrder( $order );
 
+            // Activate the routed account before looking up the customer, so the
+            // customer id belongs to the same account as the Payment Intent.
+            $client = ClientFactory::forCheckout( $order );
+
             $airwallexCustomerId = null;
-			if ( $order->get_customer_id( '' ) ) {
-				$airwallexCustomerId = $this->orderService->getAirwallexCustomerId( get_current_user_id() );
+			$currentUserId       = get_current_user_id();
+			if ( $currentUserId > 0 && (int) $order->get_customer_id( '' ) === $currentUserId ) {
+				$airwallexCustomerId = $this->orderService->getAirwallexCustomerIdForOrder( $currentUserId, $order );
 			}
 
             $this->logService->debug(__METHOD__ . ' create payment intent', [ 'orderId' => $order_id ] );
 
-            $paymentIntent   = CardClient::getInstance()->createPaymentIntent( $order->get_total(), $order->get_id(), true, $airwallexCustomerId, static::PAYMENT_METHOD_TYPE_NAME );
+            $paymentIntent   = $client->createPaymentIntent( $order->get_total(), $order->get_id(), true, $airwallexCustomerId, static::PAYMENT_METHOD_TYPE_NAME );
             /** @var StructPaymentIntent $paymentIntent */
             if ( $paymentIntent->isAuthorized() || $paymentIntent->isCaptured() ) {
                 return [
@@ -190,6 +198,15 @@ abstract class AirwallexGatewayLocalPaymentMethod extends AbstractAirwallexGatew
                 throw $e;
             }
             $this->logService->debug(__METHOD__ . ' payment intent confirmed', [ 'payment intent' => $paymentIntent->getId() ] );
+
+            $sessionId = CheckoutFunnelLog::sessionIdFromOrder( $order );
+            CheckoutFunnelLog::log(
+                CheckoutFunnelEvent::buildConfirmMessage(
+                    $sessionId,
+                    (string) $paymentIntent->getId(),
+                    static::PAYMENT_METHOD_TYPE_NAME
+                )
+            );
 
             $nextAction = $confirmedIntent->getNextAction();
             if (isset($nextAction['type']) && 'redirect' === $nextAction['type']) {

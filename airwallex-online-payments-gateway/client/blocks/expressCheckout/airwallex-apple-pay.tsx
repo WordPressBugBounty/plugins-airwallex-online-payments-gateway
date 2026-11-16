@@ -26,6 +26,7 @@ import {
 	createElement as airwallexCreateElement,
 	destroyElement,
 } from 'airwallex-payment-elements';
+import { logBrowserConfirm, logFailure, track, trackRendered, EVENTS } from '../../../assets/js/checkout-funnel';
 
 import { getSetting } from '@woocommerce/settings';
 import type {
@@ -274,6 +275,7 @@ const AWXApplePayButton = (props: ApplePayProps) => {
 	};
 
 	const onAuthorized = async (event: Event) => {
+		track(EVENTS.SUBMITTED, { payment_method: 'applepay' });
 		try {
 			const detail = (event as CustomEvent<AuthorizedDetail>).detail;
 			const payment = (detail?.paymentData || {}) as ApplePayJS.ApplePayPayment & {
@@ -301,16 +303,20 @@ const AWXApplePayButton = (props: ApplePayProps) => {
 							'merchant_trigger_reason': 'scheduled',
 						}
 					}).then(() => {
+						logBrowserConfirm(order.payload?.paymentIntentId, 'applepay');
 						location.href = confirmationUrl;
 					}).catch((error: unknown) => {
+						logFailure('applepay', (error as { message?: string })?.message);
 						processError(order, error as { message?: string }, removePageMask, onError);
 					});
 				} else {
 					elementRef.current?.confirmIntent({
 						client_secret: clientSecret,
 					}).then(() => {
+						logBrowserConfirm(order.payload?.paymentIntentId, 'applepay');
 						location.href = confirmationUrl;
 					}).catch((error: unknown) => {
+						logFailure('applepay', (error as { message?: string })?.message);
 						processError(order, error as { message?: string }, removePageMask, onError);
 					});
 				}
@@ -348,6 +354,7 @@ const AWXApplePayButton = (props: ApplePayProps) => {
 			getApplePayRequestOptions(billing, shippingData, allowedCardNetworks) as unknown as ApplePayButtonOptions,
 		) as unknown as ApplePayElementLike | null;
 		const applePayElement = element?.mount('awxApplePayButton');
+		trackRendered('applepay');
 		setElement(applePayElement);
 		elementRef.current = element;
 

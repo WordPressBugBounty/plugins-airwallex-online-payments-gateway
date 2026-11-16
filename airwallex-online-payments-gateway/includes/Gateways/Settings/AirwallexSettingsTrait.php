@@ -102,7 +102,31 @@ trait AirwallexSettingsTrait {
 	}
 
 	public function isConnected() {
-		return CardClient::getInstance()->testAuth( Util::getApiEnvironment(), Util::getClientId(), Util::getApiKey() );
+		$env       = Util::getEnvironment();
+		$connected = CardClient::getInstance()->testAuth( Util::getApiEnvironment( $env ), Util::getClientId( $env ), Util::getApiKey( $env ) );
+		if ( $connected ) {
+			$this->backfillLegacyAccountId( $env );
+		}
+		return $connected;
+	}
+
+	/**
+	 * A valid connection carries the account id. Write it back when an older
+	 * install never stored it.
+	 *
+	 * @param string $env
+	 */
+	private function backfillLegacyAccountId( $env ) {
+		$storedId = Util::getLegacyAccountId( $env );
+		if ( '' !== (string) $storedId ) {
+			return;
+		}
+		$accountId = CardClient::getInstance()->getAuthenticatedAccountId( $env, Util::getClientId( $env ), Util::getApiKey( $env ) );
+		if ( '' === $accountId ) {
+			return;
+		}
+		$suffix = Util::isSandboxEnvironment( $env ) ? '_demo' : '';
+		update_option( 'airwallex_account_id' . $suffix, $accountId, 'yes' );
 	}
 
 	public function enqueueAdminSettingsScripts() {

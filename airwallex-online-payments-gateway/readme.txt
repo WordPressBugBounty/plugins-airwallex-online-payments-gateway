@@ -1,10 +1,10 @@
 === Airwallex Online Payments Gateway ===
 Contributors: airwallex
 Tags: airwallex, payments, credit card, woocommerce, subscriptions
-Requires at least: 4.5
-Tested up to: 7.1.3
-Stable tag: 1.38.0
-Requires PHP: 7.3
+Requires at least: 5.3
+Tested up to: 7.1
+Stable tag: 1.39.0
+Requires PHP: 7.4
 License: GPLv3
 License URI: https://www.gnu.org/licenses/gpl-3.0.html
 Author URI: https://www.airwallex.com
@@ -68,6 +68,10 @@ The non-compressed javascript files can be found under the ```assets/js``` folde
 We use the [@wordpress/scripts](https://developer.wordpress.org/block-editor/reference-guides/packages/packages-scripts/) as our build tool.
 
 == Changelog ==
+
+= 1.39.0 =
+* Release Date - 16 Nov 2026 *
+* Add – Connect and route payments to multiple Airwallex accounts
 
 = 1.38.0 =
 * Release Date - 14 Oct 2026 *

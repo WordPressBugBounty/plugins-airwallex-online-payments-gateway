@@ -4,6 +4,7 @@ namespace Airwallex\PayappsPlugin\CommonLibrary\Gateway\AWXClientAPI\Webhook;
 
 use Airwallex\PayappsPlugin\CommonLibrary\Gateway\AWXClientAPI\AbstractApi;
 use Airwallex\PayappsPlugin\CommonLibrary\Struct\Webhook;
+use Airwallex\PayappsPlugin\CommonLibrary\Util\UrlHelper;
 
 class Delete extends AbstractApi
 {
@@ -17,7 +18,7 @@ class Delete extends AbstractApi
      */
     protected function getUri(): string
     {
-        return 'webhooks/' . $this->id . '/delete';
+        return 'webhooks/' . UrlHelper::pathSegment($this->id) . '/delete';
     }
 
     /**

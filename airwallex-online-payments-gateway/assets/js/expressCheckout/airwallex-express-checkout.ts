@@ -9,6 +9,7 @@ import {
 	startPaymentSession,
 	getEstimatedCartDetails,
 } from './api';
+import { logBrowserConfirm, logFailure, track, trackRendered, EVENTS } from '../checkout-funnel';
 import {
 	applePayRequiredBillingContactFields,
 	applePayRequiredShippingContactFields,
@@ -56,10 +57,11 @@ interface OrderResponse {
 	messages?: string;
 	message?: string;
 	order_id?: string | number;
-	payload?: {
+		payload?: {
 		createConsent?: boolean;
 		clientSecret?: string;
 		confirmationUrl?: string;
+		paymentIntentId?: string;
 	};
 	responseJSON?: {
 		messages?: string;
@@ -135,6 +137,31 @@ jQuery(function ($) {
 		airwallexExpressCheckout.init(force);
 	};
 
+	const showExpressCheckoutError = (rawMsg: string | undefined | null): void => {
+		const raw = String(rawMsg ?? '');
+		const $target = $('.awx-express-checkout-error').empty();
+		if (/<[a-z][\s\S]*>/i.test(raw) && typeof DOMParser !== 'undefined') {
+			const parsed = new DOMParser().parseFromString(raw, 'text/html');
+			const items = Array.from(
+				parsed.querySelectorAll('li, .wc-block-components-notice-banner__content')
+			);
+			const $list = $('<ul class="woocommerce-error" role="alert"></ul>');
+			items.forEach(item => {
+				const text = (item.textContent || '').trim();
+				if (text) {
+					$list.append($('<li></li>').text(text));
+				}
+			});
+			if ($list.children().length) {
+				$target.append($list).show();
+				return;
+			}
+			$target.text((parsed.body.textContent || '').trim()).show();
+			return;
+		}
+		$target.text(raw).show();
+	};
+
 	const airwallexExpressCheckout = {
 		init: async function (force = false): Promise<void> {
 			// if settings are not available, do not proceed
@@ -186,6 +213,7 @@ jQuery(function ($) {
 			// returns `{}` in that branch and the CDN no-ops).
 			googlepay = Airwallex!.createElement('googlePayButton', googlePayRequestOptions as Payment.GooglePayButtonOptions)!;
 			googlepay.mount('awx-ec-google-pay-btn');
+			trackRendered('googlepay');
 
 			googlepay.on('ready', () => {
 				$('#awx-express-checkout-wrapper').show();
@@ -264,6 +292,7 @@ jQuery(function ($) {
 			});
 
 			googlepay!.on('authorized', async (event) => {
+				track(EVENTS.SUBMITTED, { payment_method: 'googlepay' });
 				try {
 					if (awxCommonData.getExpressCheckoutData.isProductPage && awxExpressCheckoutSettings.isShowButtonOnProductPage) await addToCart();
 					const order = await createOrder(event.detail.paymentData, 'googlepay') as OrderResponse;
@@ -275,7 +304,7 @@ jQuery(function ($) {
 				} catch (error) {
 					removePageMask();
 					abortExpressCheckoutPayment(googlepay, 'googlepay');
-					$('.awx-express-checkout-error').html((error as OrderResponse)?.messages || '').show();
+					showExpressCheckoutError((error as OrderResponse)?.messages);
 					console.warn(error);
 				}
 			});
@@ -365,6 +394,7 @@ jQuery(function ($) {
 			// partial option type at the SDK boundary.
 			applePay = Airwallex!.createElement('applePayButton', applePayRequestOptions as Payment.ApplePayButtonOptions) as ApplePayElement;
 			applePay.mount('awx-ec-apple-pay-btn');
+			trackRendered('applepay');
 
 			applePay.on('ready', () => {
 				$('#awx-express-checkout-wrapper').show();
@@ -465,6 +495,7 @@ jQuery(function ($) {
 			});
 
 			applePay!.on('authorized', async (event) => {
+				track(EVENTS.SUBMITTED, { payment_method: 'applepay' });
 				try {
 					const payment = (event.detail.paymentData ?? {}) as Record<string, unknown>;
 					payment['shippingMethods'] = shippingMethods;
@@ -477,7 +508,7 @@ jQuery(function ($) {
 				} catch (error) {
 					removePageMask();
 					abortExpressCheckoutPayment(applePay, 'applepay');
-					$('.awx-express-checkout-error').html((error as OrderResponse)?.messages || '').show();
+					showExpressCheckoutError((error as OrderResponse)?.messages);
 					console.warn(error);
 				}
 			});
@@ -549,7 +580,7 @@ jQuery(function ($) {
 				success: function (response: { success?: boolean; message?: string }) {
 					const errMessage = response.success ? (err.message || '') : response.message;
 					removePageMask();
-					$('.awx-express-checkout-error').html(errMessage as string).show();
+					showExpressCheckoutError(errMessage as string);
 					console.warn(errMessage);
 				},
 				// eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -559,7 +590,7 @@ jQuery(function ($) {
 						errMessage = xhr.responseJSON.message;
 					}
 					removePageMask();
-					$('.awx-express-checkout-error').html(errMessage).show();
+					showExpressCheckoutError(errMessage);
 					console.warn(errMessage);
 				}
 			});
@@ -583,23 +614,27 @@ jQuery(function ($) {
 							'merchant_trigger_reason': 'scheduled',
 						}
 					}).then(() => {
+						logBrowserConfirm(data.payload?.paymentIntentId, wallet);
 						location.href = confirmationUrl as string;
 					}).catch((error: { message?: string }) => {
+						logFailure(wallet, error?.message);
 						airwallexExpressCheckout.processError(data, error)
 					});
 				} else {
 					element.confirmIntent({
 						client_secret: clientSecret,
 					}).then(() => {
+						logBrowserConfirm(data.payload?.paymentIntentId, wallet);
 						location.href = confirmationUrl as string;
 					}).catch((error: { message?: string }) => {
+						logFailure(wallet, error?.message);
 						airwallexExpressCheckout.processError(data, error)
 					});
 				}
 			} else {
 				abortExpressCheckoutPayment(element, wallet);
 				removePageMask();
-				$('.awx-express-checkout-error').html(data?.messages as string).show();
+				showExpressCheckoutError(data?.messages as string);
 				console.warn(data);
 			}
 		},

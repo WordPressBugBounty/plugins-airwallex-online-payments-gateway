@@ -2,6 +2,9 @@
 
 namespace Airwallex;
 
+use Airwallex\Account\ConnectedAccount;
+use Airwallex\Account\AccountRepository;
+use Airwallex\Account\ClientFactory;
 use Airwallex\Gateways\Blocks\AirwallexAfterpayWCBlockSupport;
 use Airwallex\Gateways\Card;
 use Airwallex\Gateways\GatewayFactory;
@@ -19,8 +22,10 @@ use Airwallex\Controllers\ConnectionFlowController;
 use Airwallex\Gateways\AirwallexOnboardingPaymentGateway;
 use Airwallex\Gateways\Blocks\AirwallexExpressCheckoutWCBlockSupport;
 use Airwallex\Gateways\ExpressCheckout;
+use Airwallex\Gateways\Settings\AccountsSettings;
 use Airwallex\Gateways\Settings\AdminSettings;
 use Airwallex\Gateways\Settings\APISettings;
+use Airwallex\Gateways\Settings\RoutingSettings;
 use Airwallex\Services\Util;
 use Airwallex\Gateways\Blocks\AirwallexKlarnaWCBlockSupport;
 use Airwallex\Gateways\Klarna;
@@ -95,6 +100,7 @@ class Main {
 		add_action('wc_ajax_airwallex_activate_payment_method', [ControllerFactory::createGatewaySettingsController(), 'activatePaymentMethod']);
 		add_action('wc_ajax_airwallex_get_estimated_cart_details', [ControllerFactory::createOrderController(), 'getEstimatedCartDetail']);
 		add_action('wc_ajax_airwallex_update_order_status_after_payment_decline', [ControllerFactory::createOrderController(), 'updateOrderStatusAfterPaymentDecline']);
+		add_action('wc_ajax_airwallex_checkout_funnel', [ControllerFactory::createCheckoutFunnelController(), 'track']);
 	}
 
 	public function initializeExpressCheckoutGuestSession() {
@@ -137,7 +143,11 @@ class Main {
 			add_filter( 'wp_get_nav_menu_items', array( $this, 'excludePagesFromMenu' ), 10, 3 );
 			add_filter( 'wp_list_pages_excludes', array( $this, 'excludePagesFromList' ), 10, 1 );
 		}
-		add_action( 'woocommerce_blocks_loaded', array( $this, 'woocommerceBlockSupport' ) );
+		if ( did_action( 'woocommerce_blocks_loaded' ) ) {
+			$this->woocommerceBlockSupport();
+		} else {
+			add_action( 'woocommerce_blocks_loaded', array( $this, 'woocommerceBlockSupport' ) );
+		}
 		add_action( 'woocommerce_init', [AdminSettings::class, 'init'] );
 		add_action( 'woocommerce_init', [$this, 'initAPISettings'] );
 		add_filter( 'woocommerce_available_payment_gateways', [$this, 'disableGatewayOrderPay'] );
@@ -145,6 +155,33 @@ class Main {
 		add_action( 'wp_enqueue_scripts', [$this, 'enqueueScripts'] );
 		add_action( 'admin_enqueue_scripts', [$this, 'enqueueAdminScripts'] );
 		add_action( 'woocommerce_review_order_after_order_total', [$this, 'renderCurrencySwitchingHtml'] );
+		add_action( 'woocommerce_admin_order_data_after_payment_info', array( $this, 'renderProcessedByAccount' ) );
+	}
+
+	public function renderProcessedByAccount( $order ) {
+		if ( ! is_object( $order ) || ! is_callable( array( $order, 'get_meta' ) ) ) {
+			return;
+		}
+		if ( false === get_option( AccountRepository::OPTION_CONNECTED_ACCOUNTS, false ) ) {
+			return;
+		}
+		$repository = new AccountRepository();
+		$accountId = (string) $order->get_meta( ConnectedAccount::ORDER_META_ACCOUNT_ID );
+		if ( '' === $accountId ) {
+			return;
+		}
+		$account    = $repository->getByAccountId( $accountId );
+		$name       = $account ? (string) $account->getAccountName() : '';
+		if ( '' !== $name ) {
+			$label = $name . ' (' . $accountId . ')';
+		} elseif ( $accountId === (string) $repository->getDefaultAccountId() ) {
+			$label = __( '[Default Account]', 'airwallex-online-payments-gateway' ) . ' (' . $accountId . ')';
+		} else {
+			$label = $accountId;
+		}
+		echo '<p class="order_number"><strong>' . esc_html__( 'Processed by:', 'airwallex-online-payments-gateway' ) . '</strong> ';
+		echo esc_html( $label );
+		echo '</p>';
 	}
 
 	/**
@@ -180,7 +217,21 @@ class Main {
 		);
 	}
 
-	public function modifyRequestsForLogging( $url, $headers, $data, $type, &$options ) {
+	public function modifyRequestsForLogging( $url, $headers, &$data, $type, &$options ) {
+		if ( is_string( $url ) && false !== strpos( $url, 'airtracker/logs' ) && is_string( $data ) && '' !== $data ) {
+			$decoded = json_decode( $data, true );
+			if ( is_array( $decoded ) && isset( $decoded['data'] ) && is_array( $decoded['data'] ) ) {
+				foreach ( $decoded['data'] as $index => $entry ) {
+					if ( is_array( $entry ) && array_key_exists( 'trace', $entry ) ) {
+						unset( $decoded['data'][ $index ]['trace'] );
+					}
+				}
+				$encoded = function_exists( 'wp_json_encode' ) ? wp_json_encode( $decoded ) : json_encode( $decoded ); // phpcs:ignore WordPress.WP.AlternativeFunctions.json_encode_json_encode
+				if ( is_string( $encoded ) ) {
+					$data = $encoded;
+				}
+			}
+		}
 		if ( ! $options['blocking'] && strpos( $url, 'airwallex' ) ) {
 			if ( class_exists('\WpOrg\Requests\Transport\Fsockopen') ) {
 				$options['transport'] = '\WpOrg\Requests\Transport\Fsockopen';
@@ -405,6 +456,7 @@ class Main {
 			return;
 		}
 		try {
+			ClientFactory::forOrder( $order );
 			/** @var StructPaymentIntent $paymentIntent */
 			$paymentIntent = (new RetrievePaymentIntent())->setPaymentIntentId($paymentIntentId)->send();
 		} catch (Exception $e) {
@@ -519,6 +571,50 @@ class Main {
 		);
 	}
 
+	/**
+	 * The order the current order-pay request is allowed to see, or null.
+	 *
+	 * The order key in the URL is the only thing authorizing access to an
+	 * order-pay page for a guest. WooCommerce validates it when the shortcode
+	 * renders, which is after wp_enqueue_scripts - so without checking it here
+	 * the real order key and the billing details get inlined into the page for
+	 * anyone who guesses an order id, and that key then opens
+	 * getCardRedirectData for the order's payment intent.
+	 *
+	 * @return array|null array{order: \WC_Order, order_id: int, order_key: string}
+	 */
+	private function authorizedOrderPayOrder() {
+		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- WooCommerce-controlled query var on the order-pay endpoint; value is compared against a known literal.
+		if ( ! isset( $_GET['pay_for_order'] ) || 'true' !== $_GET['pay_for_order'] ) {
+			return null;
+		}
+		global $wp;
+		$order_id = isset( $wp->query_vars['order-pay'] ) ? (int) $wp->query_vars['order-pay'] : 0;
+		if ( ! $order_id ) {
+			return null;
+		}
+		// phpcs:ignore WordPress.Security.NonceVerification.Recommended,WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- WooCommerce-controlled query var on the order-pay endpoint; wc_clean() sanitizes the value but the sniff doesn't recognize it.
+		$orderKey = isset( $_GET['key'] ) ? wc_clean( wp_unslash( $_GET['key'] ) ) : '';
+		if ( ! is_string( $orderKey ) || '' === $orderKey ) {
+			return null;
+		}
+		$order = wc_get_order( $order_id );
+		if ( ! is_a( $order, 'WC_Order' ) || ! hash_equals( (string) $order->get_order_key(), $orderKey ) ) {
+			return null;
+		}
+		$orderUserId   = (int) $order->get_customer_id( '' );
+		$currentUserId = get_current_user_id();
+		if ( ( $orderUserId > 0 && ( $currentUserId <= 0 || $orderUserId !== $currentUserId ) )
+			|| ! current_user_can( 'pay_for_order', $order_id ) ) {
+			return null;
+		}
+		return array(
+			'order'     => $order,
+			'order_id'  => $order_id,
+			'order_key' => $orderKey,
+		);
+	}
+
 	public function enqueueScripts() {
 		$confirmationUrl  = WC()->api_request_url( self::ROUTE_SLUG_CONFIRMATION );
 		$commonScriptData = [
@@ -526,34 +622,35 @@ class Main {
 			'locale' => Util::getLocale(),
 			'isOrderPayPage'  => is_wc_endpoint_url( 'order-pay' ),
 		];
-		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- WooCommerce-controlled query var on the order-pay endpoint; value is compared against a known literal.
-		if ( isset( $_GET['pay_for_order'] ) && 'true' === $_GET['pay_for_order'] ) {
-			global $wp;
-			$order_id = (int) $wp->query_vars['order-pay'];
-			if ( $order_id ) {
-				$order = wc_get_order( $order_id );
-				if ( is_a( $order, 'WC_Order' ) ) {
-					$confirmationUrl .= ( strpos( $confirmationUrl, '?' ) === false ) ? '?' : '&';
-					$confirmationUrl .= 'order_id=' . $order_id . '&order_ref=' . rawurlencode( $order->get_order_key() );
-					// phpcs:ignore WordPress.Security.NonceVerification.Recommended,WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- WooCommerce-controlled query var on the order-pay endpoint; wc_clean() sanitizes the value but the sniff doesn't recognize it.
-					$orderKey = isset($_GET['key']) ? wc_clean(wp_unslash( $_GET['key'] )) : '';
-					$orderPayUrl = WC()->api_request_url('airwallex_process_order_pay');
-					$orderPayUrl .= ( strpos( $orderPayUrl, '?' ) === false ) ? '?' : '&';
-					$orderPayUrl .= 'order_id=' . $order_id . '&order_ref=' . $orderKey;
-					$commonScriptData['processOrderPayUrl'] = $orderPayUrl;
-					$commonScriptData['billingFirstName'] = $order->get_billing_first_name();
-					$commonScriptData['billingLastName'] = $order->get_billing_last_name();
-					$commonScriptData['billingAddress1'] = $order->get_billing_address_1();
-					$commonScriptData['billingAddress2'] = $order->get_billing_address_2();
-					$commonScriptData['billingState'] = $order->get_billing_state();
-					$commonScriptData['billingCity'] = $order->get_billing_city();
-					$commonScriptData['billingPostcode'] = $order->get_billing_postcode();
-					$commonScriptData['billingCountry'] = $order->get_billing_country();
-					$commonScriptData['billingEmail'] = $order->get_billing_email();
-				}
-			}
+
+		$orderPayOrder = $this->authorizedOrderPayOrder();
+		if ( $orderPayOrder ) {
+			$order    = $orderPayOrder['order'];
+			$order_id = $orderPayOrder['order_id'];
+			$orderKey = $orderPayOrder['order_key'];
+
+			$confirmationUrl .= ( strpos( $confirmationUrl, '?' ) === false ) ? '?' : '&';
+			$confirmationUrl .= 'order_id=' . $order_id . '&order_ref=' . rawurlencode( $order->get_order_key() );
+
+			$orderPayUrl = WC()->api_request_url('airwallex_process_order_pay');
+			$orderPayUrl .= ( strpos( $orderPayUrl, '?' ) === false ) ? '?' : '&';
+			$orderPayUrl .= 'order_id=' . $order_id . '&order_ref=' . $orderKey;
+			$commonScriptData['processOrderPayUrl'] = $orderPayUrl;
+			$commonScriptData['billingFirstName'] = $order->get_billing_first_name();
+			$commonScriptData['billingLastName'] = $order->get_billing_last_name();
+			$commonScriptData['billingAddress1'] = $order->get_billing_address_1();
+			$commonScriptData['billingAddress2'] = $order->get_billing_address_2();
+			$commonScriptData['billingState'] = $order->get_billing_state();
+			$commonScriptData['billingCity'] = $order->get_billing_city();
+			$commonScriptData['billingPostcode'] = $order->get_billing_postcode();
+			$commonScriptData['billingCountry'] = $order->get_billing_country();
+			$commonScriptData['billingEmail'] = $order->get_billing_email();
 		}
 		$commonScriptData['confirmationUrl'] = $confirmationUrl;
+		$commonScriptData['checkoutFunnel'] = array(
+			'url'   => \WC_AJAX::get_endpoint( 'airwallex_checkout_funnel' ),
+			'nonce' => wp_create_nonce( 'wc-airwallex-checkout-funnel' ),
+		);
 		$commonScriptData['getApmRedirectData']['url'] = \WC_AJAX::get_endpoint('airwallex_get_apm_redirect_data');
 		$commonScriptData['getApmRedirectData']['nonce'] = wp_create_nonce('wc-airwallex-get-apm-redirect-data');
 		$commonScriptData['getApmData']['url'] = \WC_AJAX::get_endpoint('airwallex_get_apm_data');
@@ -658,5 +755,7 @@ class Main {
 
 	public function initAPISettings() {
 		new APISettings();
+		new AccountsSettings();
+		new RoutingSettings();
 	}
 }

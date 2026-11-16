@@ -12,6 +12,7 @@ class ControllerFactory {
     private static $connectionFlowController;
     private static $airwallexController;
     private static $gatewaySettingsController;
+    private static $checkoutFunnelController;
 
     /**
      * Get QuoteController instance
@@ -165,5 +166,18 @@ class ControllerFactory {
      */
     public static function setGatewaySettingsController($gatewaySettingsController) {
         self::$gatewaySettingsController = $gatewaySettingsController;
+    }
+
+    /**
+     * Get CheckoutFunnelController instance
+     *
+     * @return CheckoutFunnelController
+     */
+    public static function createCheckoutFunnelController() {
+        if ( self::$checkoutFunnelController ) {
+            return self::$checkoutFunnelController;
+        }
+        self::$checkoutFunnelController = new CheckoutFunnelController();
+        return self::$checkoutFunnelController;
     }
 }

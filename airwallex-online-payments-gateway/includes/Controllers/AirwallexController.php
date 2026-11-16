@@ -2,6 +2,7 @@
 
 namespace Airwallex\Controllers;
 
+use Airwallex\Account\ClientFactory;
 use Airwallex\Client\AdminClient;
 use Airwallex\Gateways\Card;
 use Airwallex\Gateways\Main;
@@ -37,6 +38,7 @@ class AirwallexController {
 		$order = $this->getOrderFromRequest('getPaymentDetailForRedirect');
 
 		$paymentIntentId = $order->get_meta(OrderService::META_KEY_INTENT_ID);
+		ClientFactory::forOrder( $order );
 		/** @var StructPaymentIntent $paymentIntent */
 		$paymentIntent = (new RetrievePaymentIntent())->setPaymentIntentId($paymentIntentId)->send();
 		$clientSecret = $paymentIntent->getClientSecret();
@@ -142,6 +144,12 @@ class AirwallexController {
 			if ( ! $order || ! hash_equals( $order_key, $order->get_order_key() ) || ! $order->needs_payment() ) {
 				throw new Exception( __( 'You are not authorized to update this order.', 'airwallex-online-payments-gateway' ) );
 			}
+			$order_user_id   = (int) $order->get_customer_id( '' );
+			$current_user_id = get_current_user_id();
+			if ( ( $order_user_id > 0 && ( $current_user_id <= 0 || $order_user_id !== $current_user_id ) )
+				|| ! current_user_can( 'pay_for_order', $order_id ) ) {
+				throw new Exception( __( 'You are not authorized to update this order.', 'airwallex-online-payments-gateway' ) );
+			}
 
 			// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- wc_clean() recursively sanitizes the value, but the sniff doesn't recognize it.
 			$payment_method_id = isset( $_POST['payment_method'] ) ? wc_clean( wp_unslash( $_POST['payment_method'] ) ) : false;
@@ -180,8 +188,6 @@ class AirwallexController {
 				'order_id'            => isset( $_GET['order_id'] ) ? (int) $_GET['order_id'] : null,
 				// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Diagnostic logging of the redirect-back query string; not used for any state change.
 				'awx_return_result'   => isset( $_GET['awx_return_result'] ) ? sanitize_text_field( wp_unslash( $_GET['awx_return_result'] ) ) : null,
-				// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Diagnostic logging of the redirect-back query string; not used for any state change.
-				'confirmationError'   => isset( $_GET['confirmationError'] ) ? sanitize_text_field( wp_unslash( $_GET['confirmationError'] ) ) : null,
 			];
 			RemoteLog::error( json_encode(['msg' => $errorMessage, 'params' => $diagnosticParams]), RemoteLog::ON_PAYMENT_CONFIRMATION_ERROR);
 			throw new Exception( esc_html__( 'Order confirmation error: Unable to retrieve a valid intent ID.', 'airwallex-online-payments-gateway' ) );
@@ -193,30 +199,8 @@ class AirwallexController {
 		);
 	}
 
-	public function getCardAVSResult($paymentIntent) {
-		$additionalInfo = [
-			'avs_check' => $paymentIntent->getLatestPaymentAttempt()['authentication_data']['avs_result'] ?? '',
-			'brand' => $paymentIntent->getLatestPaymentAttempt()['payment_method']['card']['brand'] ?? '',
-			'last4' => $paymentIntent->getLatestPaymentAttempt()['payment_method']['card']['last4'] ?? '',
-			'cvc_check' => $paymentIntent->getLatestPaymentAttempt()['authentication_data']['cvc_result'] ?? '',
-		];
-
-		$orderNote = sprintf(
-			'<p>%1$s</p>
-			<ul>
-				<li>%2$s</li>
-				<li>%3$s</li>
-				<li>%4$s</li>
-				<li>%5$s</li>
-			</ul>',
-			__('Address Verification Result', 'airwallex-online-payments-gateway'),
-			__('AVS:', 'airwallex-online-payments-gateway') . ' ' . esc_html($additionalInfo['avs_check']),
-			__('Card Brand:', 'airwallex-online-payments-gateway') . ' ' . esc_html(strtoupper($additionalInfo['brand'])),
-			__('Card Last Digits:', 'airwallex-online-payments-gateway') . ' ' . esc_html($additionalInfo['last4']),
-			__('CVC:', 'airwallex-online-payments-gateway') . ' ' . esc_html($additionalInfo['cvc_check'])
-		);
-
-		return $orderNote;
+	public function getCardAVSResult( $paymentIntent ) {
+		return OrderService::getInstance()->getCardAVSResult( $paymentIntent );
 	}
 
 	/**
@@ -224,34 +208,8 @@ class AirwallexController {
 	 *
 	 * @return string The formatted HTML string containing the 3DS authentication data.
 	 */
-	public function getThreeDSAuthenticationData($paymentIntent) {
-		$authData = [
-			'threeDS_triggered' => !empty($paymentIntent->getLatestPaymentAttempt()['authentication_data']['ds_data']['version']),
-			"frictionless" => $paymentIntent->getLatestPaymentAttempt()['authentication_data']['ds_data']['frictionless'] ?? '',
-			'authenticated' => $paymentIntent->getLatestPaymentAttempt()['authentication_data']['ds_data']['pa_res_status'] ?? '',
-		];
-
-		$orderNote = $authData['threeDS_triggered'] ? sprintf(
-			'<p>%1$s</p>
-			<ul>
-				<li>%2$s</li>
-				<li>%3$s</li>
-				<li>%4$s</li>
-			</ul>',
-			__('3D Secure Data', 'airwallex-online-payments-gateway'),
-			__('Triggered:', 'airwallex-online-payments-gateway') . ' ' . __('Y - Triggered', 'airwallex-online-payments-gateway'),
-			__('Frictionless:', 'airwallex-online-payments-gateway') . ' ' . (StructPaymentIntent::THREE_DS_FRICTIONLESS_MAP[$authData['frictionless']] ?? $authData['frictionless']),
-			__('Authenticated:', 'airwallex-online-payments-gateway') . ' ' . (StructPaymentIntent::THREE_DS_AUTHENTICATED_MAP[$authData['authenticated']] ?? $authData['authenticated'])
-		) : sprintf(
-			'<p>%1$s</p>
-			<ul>
-				<li>%2$s</li>
-			</ul>',
-			__('3D Secure Data', 'airwallex-online-payments-gateway'),
-			__('Triggered:', 'airwallex-online-payments-gateway') . ' ' . __('N - Not Triggered', 'airwallex-online-payments-gateway')
-		);
-
-		return $orderNote;
+	public function getThreeDSAuthenticationData( $paymentIntent ) {
+		return OrderService::getInstance()->getThreeDSAuthenticationData( $paymentIntent );
 	}
 
 	public function paymentConfirmation() {
@@ -260,6 +218,10 @@ class AirwallexController {
 			$orderId          = $orderInformation['order_id'];
 			$paymentIntentId  = $orderInformation['payment_intent_id'];
 			$orderService     = new OrderService();
+			$order            = wc_get_order( $orderId );
+			if ( $order ) {
+				ClientFactory::forOrder( $order );
+			}
 
 			$this->logService->debug(
 				'paymentConfirmation() init',
@@ -280,7 +242,9 @@ class AirwallexController {
 				$this->handleRedirectWithReturnResult( $paymentIntent );
 			}
 
-			$order = wc_get_order( $orderId );
+			if ( ! $order ) {
+				$order = wc_get_order( $orderId );
+			}
 
 			try {
 				$orderService->setPaymentSuccess($order, $paymentIntent, __METHOD__);
@@ -297,29 +261,24 @@ class AirwallexController {
 			} else if (!$paymentIntent->isAuthorized() && !$paymentIntent->isCaptured()) {
 				$this->logService->warning( 'paymentConfirmation() invalid status: ' . $paymentIntentId );
 				OrderService::getInstance()->setTemporaryOrderStateAfterDecline( $order );
-				// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Redirect-back handler reached via shopper browser after payment provider redirect; cannot carry a WordPress nonce.
-				$error = empty($_GET['confirmationError']) ? __( 'Airwallex payment error', 'airwallex-online-payments-gateway' ) : sanitize_text_field( wp_unslash( $_GET['confirmationError'] ) );
-				wc_add_notice( $error, 'error' );
+				wc_add_notice( __( 'Airwallex payment error', 'airwallex-online-payments-gateway' ), 'error' );
 				wp_safe_redirect( wc_get_checkout_url() );
 				die;
 			}
 
-			/** @var StructPaymentIntent $paymentIntent */
-			if ( ($paymentIntent->isAuthorized() || $paymentIntent->isCaptured())
-				&& StructPaymentIntent::PAYMENT_METHOD_TYPE_CARD === strtolower($paymentIntent->getPaymentMethodType())) {
-				$order->add_order_note($this->getCardAVSResult($paymentIntent));
-				$order->add_order_note($this->getThreeDSAuthenticationData($paymentIntent));
+			if ( $this->sessionOwnsOrder( $order ) && isset( WC()->cart ) ) {
+				WC()->cart->empty_cart();
 			}
-
-			WC()->cart->empty_cart();
 
 			// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Redirect-back handler reached via shopper browser after payment provider redirect; cannot carry a WordPress nonce.
 			if ( (! empty($_GET['is_airwallex_save_checked']) && in_array($_GET['is_airwallex_save_checked'], ['true', '1'], true))
 				|| $orderService->containsSubscription( $order->get_id() )) {
 				try {
-					if ($paymentIntent->getPaymentMethodType() === 'card') {
-						$airwallexCustomerId = (new OrderService())->getAirwallexCustomerId( get_current_user_id() );
-						Card::getInstance()->syncSaveCards($airwallexCustomerId, get_current_user_id());
+					$currentUserId = get_current_user_id();
+					if ( $currentUserId > 0 && (int) $order->get_customer_id( '' ) === $currentUserId && $paymentIntent->getPaymentMethodType() === 'card' ) {
+						// The cards synced below were saved on the order's account.
+						$airwallexCustomerId = (new OrderService())->getAirwallexCustomerIdForOrder( $currentUserId, $order );
+						Card::getInstance()->syncSaveCards( $airwallexCustomerId, $currentUserId );
 					}
 				} catch ( Exception | Error $e ) {
 					$this->logService->error('Error syncing save cards: ', $e->getMessage());
@@ -389,7 +348,7 @@ class AirwallexController {
 			die;
 		} catch ( Exception $exception ) {
 			$this->logService->warning( 'webhook exception', array( 'msg' => $exception->getMessage() ) );
-			RemoteLog::error( json_encode(['msg' => $exception->getMessage(), 'body' => $body]), RemoteLog::ON_PROCESS_WEBHOOK_ERROR);
+			RemoteLog::error( json_encode( [ 'msg' => $exception->getMessage() ] ), RemoteLog::ON_PROCESS_WEBHOOK_ERROR );
 			wp_send_json( array( 'success' => 0 ), 401 );
 			die;
 		}
@@ -423,9 +382,6 @@ class AirwallexController {
 
 		// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- wc_clean() recursively sanitizes the value, but the sniff doesn't recognize it.
 		$env  = isset($_POST['env']) ? wc_clean(wp_unslash($_POST['env'])) : '';
-		if ($env) {
-			update_option('airwallex_enable_sandbox', Util::isSandboxEnvironment( $env ) ? 'yes' : 'no');
-		}
 
 		try {
 			$apiClient = AdminClient::getInstance();
@@ -439,11 +395,15 @@ class AirwallexController {
 					$apiKey = is_string( $apiKey ) ? $apiKey : '';
 				}
 			} else {
-				$clientId = Util::getClientId();
-				$apiKey = Util::getApiKey();
+				$clientId = Util::getClientId( $env );
+				$apiKey = Util::getApiKey( $env );
 			}
 
 			if ( $apiClient->testAuth( Util::normalizeApiEnvironment( $env ), $clientId, $apiKey ) ) {
+				// Switch the store only after the credentials for that environment authenticate.
+				if ($env) {
+					update_option('airwallex_enable_sandbox', Util::isSandboxEnvironment( $env ) ? 'yes' : 'no');
+				}
 				if (isset($_POST['connect_with_api_key'])) {
 					if ( Util::ENV_PROD === Util::normalizeEnvironment( $env ) ) {
 						update_option('airwallex_connection_type', 'api_key');
@@ -516,6 +476,12 @@ class AirwallexController {
 
 	public function isPaymentMethodEnabled() {
 		check_ajax_referer('wc-airwallex-admin-settings-is-payment-method-enabled', 'security');
+		if ( ! current_user_can( 'manage_woocommerce' ) ) {
+			wp_send_json([
+				'success' => false,
+				'message' => __( 'You do not have permission to perform this action.', 'airwallex-online-payments-gateway' ),
+			]);
+		}
 		// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- wc_clean() recursively sanitizes the value, but the sniff doesn't recognize it.
 		$paymentMethodTypeFromRequest  = isset($_GET['payment_method_type']) ? wc_clean(wp_unslash($_GET['payment_method_type'])) : '';
 

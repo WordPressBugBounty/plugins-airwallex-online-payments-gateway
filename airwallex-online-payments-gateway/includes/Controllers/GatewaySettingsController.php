@@ -7,6 +7,7 @@ if (!defined('ABSPATH')) {
 }
 
 use Airwallex\Services\LogService;
+use Airwallex\Services\Util;
 use Airwallex\Gateways\AirwallexGatewayTrait;
 use Airwallex\PayappsPlugin\CommonLibrary\Cache\CacheManager;
 use Exception;
@@ -40,10 +41,18 @@ class GatewaySettingsController {
 
 		// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- wc_clean() recursively sanitizes the value, but the sniff doesn't recognize it.
 		$paymentMethodType = isset($_POST['payment_method_type']) ? wc_clean(wp_unslash($_POST['payment_method_type'])) : '';
-		// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- wc_clean() recursively sanitizes the value, but the sniff doesn't recognize it.
-		$domain = isset($_POST['domain_name']) ? wc_clean(wp_unslash($_POST['domain_name'])) : '';
-		// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- wc_clean() recursively sanitizes the value, but the sniff doesn't recognize it.
-		$domain = ! empty( $domain ) ? $domain : ( isset($_SERVER['SERVER_NAME']) ? wc_clean(wp_unslash($_SERVER['SERVER_NAME'])) : '' );
+		$domain            = wp_parse_url( Util::getOriginFromUrl( home_url() ), PHP_URL_HOST );
+
+		if ( ! is_string( $domain ) || '' === $domain ) {
+			wp_send_json( array(
+				'success' => false,
+				'error'   => array(
+					'code'    => self::DOMAIN_REGISTRATION_ERROR,
+					'message' => __( 'Failed to register the domain with Airwallex.', 'airwallex-online-payments-gateway' ),
+				),
+			) );
+			return;
+		}
 
 		LogService::getInstance()->debug(__METHOD__ . " - Activate payment method {$paymentMethodType} for {$domain}.");
 		$result = ['success' => true];
@@ -107,13 +116,15 @@ class GatewaySettingsController {
 			// try to add domain association file.
 			if ( isset( $_SERVER['DOCUMENT_ROOT'] ) ) {
 				// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- wc_clean() recursively sanitizes the value, but the sniff doesn't recognize it.
-				$path = wc_clean(wp_unslash($_SERVER['DOCUMENT_ROOT'])) . DIRECTORY_SEPARATOR . '.well-known';
-				$file = $path . DIRECTORY_SEPARATOR . 'apple-developer-merchantid-domain-association';
-				if (sha1_file(AIRWALLEX_PLUGIN_PATH . 'apple-developer-merchantid-domain-association') === sha1_file($file)) {
+				$path       = wc_clean( wp_unslash( $_SERVER['DOCUMENT_ROOT'] ) ) . DIRECTORY_SEPARATOR . '.well-known';
+				$file       = $path . DIRECTORY_SEPARATOR . 'apple-developer-merchantid-domain-association';
+				$sourceFile = AIRWALLEX_PLUGIN_PATH . 'apple-developer-merchantid-domain-association';
+				$sourceHash = is_file( $sourceFile ) ? sha1_file( $sourceFile ) : false;
+				if ( false !== $sourceHash && is_file( $file ) && $sourceHash === sha1_file( $file ) ) {
 					$success = true;
 				} else {
 					require_once( ABSPATH . '/wp-admin/includes/file.php' );
-					if ( function_exists( 'WP_Filesystem' ) && ( WP_Filesystem() ) ) {
+					if ( false !== $sourceHash && function_exists( 'WP_Filesystem' ) && ( WP_Filesystem() ) ) {
 						/**
 						 * WP_Filesystem_Base
 						 *
@@ -123,13 +134,13 @@ class GatewaySettingsController {
 						if ( ! $wp_filesystem->is_dir( $path ) ) {
 							$wp_filesystem->mkdir( $path );
 						}
-						$contents = $wp_filesystem->get_contents( AIRWALLEX_PLUGIN_PATH . 'apple-developer-merchantid-domain-association' );
-						$wp_filesystem->put_contents( $file, $contents, 0755 );
-						if (sha1_file(AIRWALLEX_PLUGIN_PATH . 'apple-developer-merchantid-domain-association') !== sha1_file($file)) {
-							throw new Exception(__('Failed to move the file.', 'airwallex-online-payments-gateway'));
+						$contents = $wp_filesystem->get_contents( $sourceFile );
+						$wp_filesystem->put_contents( $file, $contents, 0644 );
+						if ( ! is_file( $file ) || $sourceHash !== sha1_file( $file ) ) {
+							throw new Exception( __( 'Failed to move the file.', 'airwallex-online-payments-gateway' ) );
 						} else {
 							$success = true;
-							LogService::getInstance()->debug(__METHOD__ . " - Domain registration file added to server root.");
+							LogService::getInstance()->debug( __METHOD__ . ' - Domain registration file added to server root.' );
 						}
 					}
 				}

@@ -25,6 +25,7 @@ import {
 	createElement as airwallexCreateElement,
 	destroyElement,
 } from 'airwallex-payment-elements';
+import { logBrowserConfirm, logFailure, track, trackRendered, EVENTS } from '../../../assets/js/checkout-funnel';
 
 import type {
 	PlaceOrderResponse,
@@ -266,6 +267,7 @@ const AWXGooglePayButton = (props: GooglePayProps) => {
 	};
 
 	const onAuthorized = async (event: Event) => {
+		track(EVENTS.SUBMITTED, { payment_method: 'googlepay' });
 		try {
 			const { paymentData } = (event as CustomEvent<GoogleAuthorizedDetail>).detail;
 			const orderResponse = (await createOrder(paymentData, 'googlepay')) as unknown as PlaceOrderResponse;
@@ -289,16 +291,20 @@ const AWXGooglePayButton = (props: GooglePayProps) => {
 							'merchant_trigger_reason': 'scheduled',
 						}
 					}).then(() => {
+						logBrowserConfirm(orderResponse.payload?.paymentIntentId, 'googlepay');
 						location.href = confirmationUrl;
 					}).catch((error: unknown) => {
+						logFailure('googlepay', (error as { message?: string })?.message);
 						processError(orderResponse, error as { message?: string }, removePageMask, onError);
 					});
 				} else {
 					elementRef.current?.confirmIntent({
 						client_secret: clientSecret,
 					}).then(() => {
+						logBrowserConfirm(orderResponse.payload?.paymentIntentId, 'googlepay');
 						location.href = confirmationUrl;
 					}).catch((error: unknown) => {
+						logFailure('googlepay', (error as { message?: string })?.message);
 						processError(orderResponse, error as { message?: string }, removePageMask, onError);
 					});
 				}
@@ -335,6 +341,7 @@ const AWXGooglePayButton = (props: GooglePayProps) => {
 			getGooglePayRequestOptions(billing, shippingData, allowedCardNetworks) as unknown as GooglePayButtonOptions,
 		) as unknown as GooglePayElementLike | null;
 		const googlePayElement = element?.mount('awxGooglePayButton');
+		trackRendered('googlepay');
 		setElement(googlePayElement);
 		elementRef.current = element;
 

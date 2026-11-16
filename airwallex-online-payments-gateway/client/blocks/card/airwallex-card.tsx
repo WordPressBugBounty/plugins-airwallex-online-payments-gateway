@@ -3,6 +3,7 @@ import { __ } from '@wordpress/i18n';
 import { InlineCard, AirwallexSaveCard } from './elements';
 import { useEffect, useState } from 'react';
 import { getCardData } from '../api';
+import { registerBlockCheckoutFunnel } from '../../../assets/js/checkout-funnel';
 import type { BlockMethodSettings, PaymentMethodComponentProps } from '../../types/blocks';
 
 interface CardSettings extends BlockMethodSettings {
@@ -52,12 +53,17 @@ const AirwallexLabelCard         = (props: AirwallexLabelProps) => {
 }
 
 const AirwallexContentCard       = (props: Partial<PaymentMethodComponentProps>) => {
+	const isInline = settings.checkout_form_type == 'inline';
+	useEffect(
+		() => (isInline ? undefined : registerBlockCheckoutFunnel('card', props, { 'is-airwallex-card-block': true })),
+		[isInline],
+	);
 
 	if (settings?.enabled === false) {
 		return null;
 	}
 
-	const card = settings.checkout_form_type == 'inline' ? (
+	const card = isInline ? (
 		<>
 			<div style={{ color: 'rgba(20, 23, 26, 1)' }}>{cardInformationMessage}</div>
 			{description && <p>{description}</p>}

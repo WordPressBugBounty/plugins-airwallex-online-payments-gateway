@@ -1,6 +1,7 @@
 import { getSetting } from '@woocommerce/settings';
 import $ from 'jquery';
 import { getOrderAttributionData } from '../../../assets/js/utils';
+import { getSessionId } from '../../../assets/js/checkout-funnel';
 
 interface EcSettings {
 	ajaxUrl?: string;
@@ -171,7 +172,8 @@ const getOrderDataForGooglePay = (paymentData: any) => {
 			payment_method:            'airwallex_express_checkout',
 			ship_to_different_address: 1,
 			terms:                     1,
-			payment_method_type:      'googlepay'
+			payment_method_type:      'googlepay',
+			awx_session_id:           getSessionId('googlepay'),
 		},
 		formattedBilling,
 		formattedShipping,
@@ -220,7 +222,8 @@ const getOrderDataForApplePay = (paymentData: any) => {
 			payment_method:            'airwallex_express_checkout',
 			ship_to_different_address: 1,
 			terms:                     1,
-			payment_method_type:      'applepay'
+			payment_method_type:      'applepay',
+			awx_session_id:           getSessionId('applepay'),
 		},
 		formattedBilling,
 		formattedShipping,

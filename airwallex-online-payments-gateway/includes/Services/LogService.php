@@ -3,6 +3,7 @@
 namespace Airwallex\Services;
 
 use Airwallex\PayappsPlugin\CommonLibrary\Gateway\PluginService\Log as RemoteLog;
+use Throwable;
 
 class LogService {
 
@@ -18,7 +19,6 @@ class LogService {
 	const SEVERITY_WARN = 'warn';
 	const SEVERITY_ERROR = 'error';
 
-	const LOG_FILE_HEADER = "<?php http_response_code(403); exit; ?>\n";
 	private $logDir;
 	private static $instance;
 
@@ -30,18 +30,24 @@ class LogService {
 	}
 
 	public function __construct() {
-		if ( defined( 'WC_LOG_DIR' ) ) {
-			$this->logDir = WC_LOG_DIR;
-		} else {
-			$uploadDir = wp_upload_dir();
-			$this->logDir = $uploadDir['basedir'] . '/airwallex-logs/';
+		try {
+			if ( defined( 'WC_LOG_DIR' ) ) {
+				$this->logDir = WC_LOG_DIR;
+			} else {
+				$uploadDir = wp_upload_dir();
+				$this->logDir = $uploadDir['basedir'] . '/airwallex-logs/';
+			}
+			$this->logDir = rtrim( $this->logDir, '/\\' ) . '/';
+			$this->prepareLogDirectory();
+		} catch ( Throwable $e ) {
+			$this->logDir = null;
 		}
-		$this->logDir = rtrim( $this->logDir, '/\\' ) . '/';
-		$this->prepareLogDirectory();
 	}
 
+	// Exclusive create ('xb') and flock() are not available through WP_Filesystem.
+	// phpcs:disable WordPress.WP.AlternativeFunctions.file_system_operations_fopen, WordPress.WP.AlternativeFunctions.file_system_operations_fwrite, WordPress.WP.AlternativeFunctions.file_system_operations_fclose, WordPress.WP.AlternativeFunctions.file_system_operations_chmod
 	private function prepareLogDirectory() {
-		if ( ! is_dir( $this->logDir ) && ! wp_mkdir_p( $this->logDir ) ) {
+		if ( ! @is_dir( $this->logDir ) && ! @wp_mkdir_p( $this->logDir ) ) {
 			return;
 		}
 		$protectionFiles = array(
@@ -50,39 +56,61 @@ class LogService {
 			'index.html' => '',
 		);
 		foreach ( $protectionFiles as $name => $content ) {
-			$handle = @fopen( $this->logDir . $name, 'xb' );
-			if ( false !== $handle ) {
-				fwrite( $handle, $content );
-				fclose( $handle );
+			$path = $this->logDir . $name;
+			if ( @is_file( $path ) ) {
+				continue;
+			}
+			$handle = null;
+			try {
+				$handle = @fopen( $path, 'xb' );
+				if ( false !== $handle ) {
+					@fwrite( $handle, $content );
+				}
+			} catch ( Throwable $e ) {
+				// Another request may create the file after the existence check.
+				if ( is_resource( $handle ) || ! @is_file( $path ) ) {
+					throw $e;
+				}
+			} finally {
+				$this->closeHandle( $handle );
 			}
 		}
 	}
 
 	private function getLogFile( $level ) {
 		$suffix = hash_hmac( 'sha256', 'airwallex_log', wp_salt() );
-		return $this->logDir . 'airwallex-' . $level . '-' . gmdate( 'Y-m-d' ) . '_' . $suffix . '.log.php';
+		return $this->logDir . 'airwallex-' . $level . '-' . gmdate( 'Y-m-d' ) . '-' . $suffix . '.log';
 	}
 
 	public function log( $message, $level = 'debug', $data = null ) {
-		$path = $this->getLogFile( $level );
-		$handle = @fopen( $path, 'a+b' );
-		if ( false === $handle ) {
-			return;
-		}
-		if ( flock( $handle, LOCK_EX ) ) {
-			rewind( $handle );
-			$stat = fstat( $handle );
-			$ready = 0 === $stat['size']
-				? strlen( self::LOG_FILE_HEADER ) === fwrite( $handle, self::LOG_FILE_HEADER )
-				: self::LOG_FILE_HEADER === fread( $handle, strlen( self::LOG_FILE_HEADER ) );
-			if ( $ready ) {
-				fwrite( $handle, '[' . gmdate( 'Y-m-d H:i:s' ) . '] ' . $message . ' | ' . wp_json_encode( $data ) . "\n" );
+		$handle = null;
+		try {
+			if ( null === $this->logDir ) {
+				return;
 			}
-			flock( $handle, LOCK_UN );
+			$path = $this->getLogFile( $level );
+			$handle = @fopen( $path, 'ab' );
+			if ( false === $handle || ! @flock( $handle, LOCK_EX | LOCK_NB ) ) {
+				return;
+			}
+			@fwrite( $handle, '[' . gmdate( 'Y-m-d H:i:s' ) . '] ' . $message . ' | ' . wp_json_encode( $data ) . "\n" );
+			@chmod( $path, 0600 );
+		} catch ( Throwable $e ) { // phpcs:ignore Generic.CodeAnalysis.EmptyStatement.DetectedCatch -- Logging must not interrupt payment processing.
+		} finally {
+			$this->closeHandle( $handle );
 		}
-		fclose( $handle );
-		@chmod( $path, 0600 );
 	}
+
+	private function closeHandle( $handle ) {
+		try {
+			if ( is_resource( $handle ) ) {
+				// Closing the stream also releases its lock.
+				@fclose( $handle );
+			}
+		} catch ( Throwable $e ) { // phpcs:ignore Generic.CodeAnalysis.EmptyStatement.DetectedCatch -- Cleanup failures must not escape the logger.
+		}
+	}
+	// phpcs:enable WordPress.WP.AlternativeFunctions.file_system_operations_fopen, WordPress.WP.AlternativeFunctions.file_system_operations_fwrite, WordPress.WP.AlternativeFunctions.file_system_operations_fclose, WordPress.WP.AlternativeFunctions.file_system_operations_chmod
 
 	public function debug( $message, $data = null, $type = 'unknown' ) {
 		$this->log( $message, 'debug', $data );

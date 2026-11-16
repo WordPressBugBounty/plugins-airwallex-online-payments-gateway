@@ -2,6 +2,9 @@
 
 namespace Airwallex\Services;
 
+use Airwallex\Account\AccountRepository;
+use Airwallex\Account\ClientFactory;
+use Airwallex\Account\ConnectedAccount;
 use Exception;
 use WC_Order;
 use WC_Order_Refund;
@@ -11,6 +14,17 @@ use Airwallex\PayappsPlugin\CommonLibrary\Configuration\Webhook;
 use Airwallex\PayappsPlugin\CommonLibrary\Gateway\AWXClientAPI\PaymentIntent\Retrieve as RetrievePaymentIntent;
 
 class WebhookService {
+
+	/**
+	 * Orders already resolved from a webhook payload, keyed by payload hash.
+	 *
+	 * Both the signature check and the account activation need the order, so
+	 * without this the lookup — a direct, uncached SQL query — runs twice on
+	 * every webhook, which is the hottest path the plugin has.
+	 *
+	 * @var array
+	 */
+	private $resolvedOrders = array();
 
 	/**
 	 * Process webhook event
@@ -35,6 +49,12 @@ class WebhookService {
 			wp_send_json( array( 'success' => 0 ), 401 );
 			die;
 		}
+
+		// Activate the account stored on the order so later retrieve/update
+		// calls use its credentials. The account_id field on the webhook
+		// envelope is not that connected-account id: it is not a UUID, and
+		// must not be compared with the id stored on the order.
+		$this->applyAccountFromWebhook( $msg );
 
 		$messageData = json_decode( $msg, true );
 		$eventType       = $messageData['name'];
@@ -73,7 +93,6 @@ class WebhookService {
 					}
 					return;
 				}
-
 				if (in_array($paymentIntent->getStatus(), [StructPaymentIntent::STATUS_CREATED, StructPaymentIntent::STATUS_REQUIRES_PAYMENT_METHOD], true)) {
 					if (method_exists($order, 'add_order_note')) {
 						$order->add_order_note( 'Airwallex Webhook notification: ' . $eventType . "\n\n" . 'Amount: ' . $paymentIntent->getAmount() . $paymentIntent->getCurrency() );
@@ -121,28 +140,55 @@ class WebhookService {
 		if ( 'refund' === $eventObjectType ) {
 			$logService->debug( '🖧 received refund webhook' );
 			$refund = new StructRefund( $messageData['data']['object'] );
-			if (!in_array($refund->getStatus(), [StructRefund::STATUS_SETTLED, StructRefund::STATUS_SUCCEEDED, StructRefund::STATUS_PROCESSING, StructRefund::STATUS_ACCEPTED], true)) {
+			// Per Airwallex Refund API docs, refund statuses are RECEIVED, ACCEPTED, SETTLED, and FAILED.
+			// ACCEPTED means the refund has been accepted by the payment method provider and can be
+			// considered completed, whereas SETTLED (reconciled for the settlement report) can take 2-3
+			// business days. We process ACCEPTED (and legacy PROCESSING) immediately so merchants get
+			// prompt feedback, while preserving the actual status in order meta so subsequent SETTLED or
+			// FAILED webhooks are recorded accurately and out-of-order events cannot regress terminal states.
+			if ( ! in_array( $refund->getStatus(), array( StructRefund::STATUS_ACCEPTED, StructRefund::STATUS_PROCESSING, StructRefund::STATUS_SETTLED, StructRefund::STATUS_FAILED ), true ) ) {
 				return;
 			}
-			$refundMetaKey = OrderService::getRefundOrderMetaKey($refund->getId());
+			$refundMetaKey    = OrderService::getRefundOrderMetaKey( $refund->getId() );
+			$incomingStatus   = $refund->getStatus();
+			$terminalStatuses = array( StructRefund::STATUS_SETTLED, StructRefund::STATUS_FAILED );
 
 			$logService->debug( '🖧 received refund webhook, refund id: ' . $refund->getId() );
 			$order = $orderService->getOrderByAirwallexRefundId( $refund->getId() );
 			if ( $order ) {
-				$refundInfo = $order->get_meta( $refundMetaKey, true ) ?: [];
-				if ( empty($refundInfo['status']) || StructRefund::STATUS_SUCCEEDED !== $refundInfo['status'] ) {
-					$order->add_order_note(
-						sprintf(
-							__( "Airwallex Webhook notification: %1\$s \n\n Amount:  (%2\$s).", 'airwallex-online-payments-gateway' ),
-							$eventType,
-							$refund->getAmount()
-						)
-					);
-					$refundInfo['status'] = StructRefund::STATUS_SUCCEEDED;
-					$order->update_meta_data( $refundMetaKey, $refundInfo );
-					$order->save();
+				$refundInfo    = $order->get_meta( $refundMetaKey, true );
+				$refundInfo    = is_array( $refundInfo ) ? $refundInfo : array();
+				$currentStatus = isset( $refundInfo['status'] ) ? (string) $refundInfo['status'] : '';
+
+				if ( StructRefund::STATUS_FAILED === $incomingStatus ) {
+					if ( StructRefund::STATUS_FAILED !== $currentStatus ) {
+						$failureReason = $this->extractRefundFailureReason( $messageData );
+						$order->add_order_note( $this->buildRefundFailureNote( $eventType, $refund, $failureReason ) );
+						$refundInfo['status'] = StructRefund::STATUS_FAILED;
+						if ( '' !== $failureReason ) {
+							$refundInfo['failure_reason'] = $failureReason;
+						}
+						$order->update_meta_data( $refundMetaKey, $refundInfo );
+						$order->save();
+					}
+				} elseif ( ! in_array( $currentStatus, $terminalStatuses, true ) ) {
+					if ( ! in_array( $currentStatus, array( StructRefund::STATUS_ACCEPTED, StructRefund::STATUS_PROCESSING ), true ) ) {
+						$order->add_order_note(
+							sprintf(
+								/* translators: 1: Webhook event name, 2: Refund amount. */
+								__( "Airwallex Webhook notification: %1\$s \n\n Amount:  (%2\$s).", 'airwallex-online-payments-gateway' ),
+								$eventType,
+								$refund->getAmount()
+							)
+						);
+					}
+					if ( $currentStatus !== $incomingStatus ) {
+						$refundInfo['status'] = $incomingStatus;
+						$order->update_meta_data( $refundMetaKey, $refundInfo );
+						$order->save();
+					}
 				}
-				$logService->debug( __METHOD__ . " - Order {$order->get_id()}, refund id {$refund->getId()}, event type {$messageData['name']}, event id {$messageData['id']}" );
+				$logService->debug( __METHOD__ . " - Order {$order->get_id()}, refund id {$refund->getId()}, event type {$messageData['name']}, event id " . ( $messageData['id'] ?? '' ) );
 			} else {
 				$paymentIntentId = $refund->getPaymentIntentId();
 				$order           = $orderService->getOrderByPaymentIntentId( $paymentIntentId );
@@ -150,8 +196,22 @@ class WebhookService {
 					$logService->warning( __METHOD__ . ' - no order found for refund', array( 'paymentIntent' => $paymentIntentId ) );
 					throw new Exception( esc_html( 'no order found for refund on payment_intent ' . $paymentIntentId ) );
 				}
+
+				if ( StructRefund::STATUS_FAILED === $incomingStatus ) {
+					$failureReason = $this->extractRefundFailureReason( $messageData );
+					$order->add_order_note( $this->buildRefundFailureNote( $eventType, $refund, $failureReason ) );
+					$refundMeta = array( 'status' => StructRefund::STATUS_FAILED );
+					if ( '' !== $failureReason ) {
+						$refundMeta['failure_reason'] = $failureReason;
+					}
+					$order->update_meta_data( $refundMetaKey, $refundMeta );
+					$order->save();
+					return;
+				}
+
 				$order->add_order_note(
 					sprintf(
+						/* translators: 1: Webhook event name, 2: Refund amount. */
 						__( "Airwallex Webhook notification: %1\$s \n\n Amount:  (%2\$s).", 'airwallex-online-payments-gateway' ),
 						$eventType,
 						$refund->getAmount()
@@ -164,7 +224,7 @@ class WebhookService {
 				*/
 				if ( ! $orderService->getRefundIdByAirwallexRefundId( $refund->getId() ) ) {
 					if ( $orderService->getRefundByAmountAndTime( $order->get_id(), $refund->getAmount() ) ) {
-						$order->add_meta_data( $refundMetaKey, array( 'status' => StructRefund::STATUS_SUCCEEDED ) );
+						$order->add_meta_data( $refundMetaKey, array( 'status' => $incomingStatus ) );
 						$order->save();
 					} else {
 						$refundData = array(
@@ -176,7 +236,7 @@ class WebhookService {
 						);
 						$wcRefund = wc_create_refund($refundData);
 						if ( $wcRefund instanceof WC_Order_Refund ) {
-							$order->add_meta_data( $refundMetaKey, array( 'status' => StructRefund::STATUS_SUCCEEDED ) );
+							$order->add_meta_data( $refundMetaKey, array( 'status' => $incomingStatus ) );
 							$order->save();
 						} else {
 							$order->add_order_note(
@@ -192,6 +252,72 @@ class WebhookService {
 				}
 			}
 		}
+	}
+
+	/**
+	 * Extract a human-readable failure reason from a refund.failed webhook payload.
+	 *
+	 * @param array $messageData
+	 * @return string
+	 */
+	private function extractRefundFailureReason( array $messageData ) {
+		$object = isset( $messageData['data']['object'] ) && is_array( $messageData['data']['object'] ) ? $messageData['data']['object'] : array();
+		$error  = isset( $messageData['data']['error'] ) && is_array( $messageData['data']['error'] ) ? $messageData['data']['error'] : array();
+
+		$candidates = array();
+		if ( isset( $object['failure_reason'] ) ) {
+			if ( is_string( $object['failure_reason'] ) ) {
+				$candidates[] = $object['failure_reason'];
+			} elseif ( is_array( $object['failure_reason'] ) ) {
+				$candidates[] = $object['failure_reason']['message'] ?? '';
+				$candidates[] = $object['failure_reason']['code'] ?? '';
+			}
+		}
+		$candidates[] = $object['error_message'] ?? '';
+		$candidates[] = $object['error_code'] ?? '';
+		$candidates[] = $error['message'] ?? '';
+		$candidates[] = $error['code'] ?? '';
+		$candidates[] = $object['reason'] ?? '';
+
+		foreach ( $candidates as $candidate ) {
+			if ( is_scalar( $candidate ) ) {
+				$text = trim( (string) $candidate );
+				if ( '' !== $text ) {
+					return function_exists( 'sanitize_text_field' ) ? sanitize_text_field( $text ) : $text;
+				}
+			}
+		}
+
+		return '';
+	}
+
+	/**
+	 * Build the order note for a failed refund webhook.
+	 *
+	 * @param string       $eventType
+	 * @param StructRefund $refund
+	 * @param string       $failureReason
+	 * @return string
+	 */
+	private function buildRefundFailureNote( $eventType, StructRefund $refund, $failureReason = '' ) {
+		if ( '' !== $failureReason ) {
+			return sprintf(
+				/* translators: 1: Webhook event name, 2: Refund ID, 3: Refund amount, 4: Failure reason. */
+				__( "Airwallex Webhook notification: %1\$s\n\nRefund ID: %2\$s\nAmount: (%3\$s)\nReason: %4\$s", 'airwallex-online-payments-gateway' ),
+				$eventType,
+				$refund->getId(),
+				$refund->getAmount(),
+				$failureReason
+			);
+		}
+
+		return sprintf(
+			/* translators: 1: Webhook event name, 2: Refund ID, 3: Refund amount. */
+			__( "Airwallex Webhook notification: %1\$s\n\nRefund ID: %2\$s\nAmount: (%3\$s)", 'airwallex-online-payments-gateway' ),
+			$eventType,
+			$refund->getId(),
+			$refund->getAmount()
+		);
 	}
 
 	/**
@@ -247,7 +373,9 @@ class WebhookService {
 	 * @throws Exception
 	 */
 	private function verifySignature( $headers, $msg ) {
-		$secret = Util::getWebhookSecret();
+		// Single-account stores keep the legacy secret. A registry uses the
+		// secret of the account stored on the order from this webhook.
+		$secret = $this->resolveWebhookSecret( $msg );
 		$secret = is_string( $secret ) ? trim( $secret ) : '';
 
 		// A webhook must never be accepted unless it is authenticated with a secret that is
@@ -270,6 +398,116 @@ class WebhookService {
 		$id      = is_array( $decoded ) && isset( $decoded['id'] ) ? $decoded['id'] : '';
 
 		return Util::correlationId( $id );
+	}
+
+	private function resolveWebhookSecret( $msg ) {
+		$repository = new AccountRepository();
+		if ( ! $repository->registryExists() ) {
+			return Util::getWebhookSecret();
+		}
+
+		$order = $this->orderFromWebhook( $msg );
+		if ( ! $order ) {
+			throw new Exception( 'No order found for webhook under a multi-account configuration.' );
+		}
+		$account = $this->accountForWebhookOrder( $repository, $order );
+		if ( ! $account instanceof ConnectedAccount ) {
+			throw new Exception( 'Webhook order has no connected account.' );
+		}
+		// Use this account's secret, including the default account when the
+		// order has no account id. Do not read account_id / accountId from
+		// the webhook body to choose or verify it. That field is not the
+		// connected account id and is not a UUID.
+		return $account->getWebhookSecret();
+	}
+
+	private function accountForWebhookOrder( AccountRepository $repository, $order ) {
+		$accountId = '';
+		if ( is_object( $order ) && is_callable( array( $order, 'get_meta' ) ) ) {
+			$accountId = (string) $order->get_meta( ConnectedAccount::ORDER_META_ACCOUNT_ID );
+		}
+		if ( '' !== $accountId ) {
+			$account = $repository->getByAccountId( $accountId );
+			if ( $account instanceof ConnectedAccount ) {
+				return $account;
+			}
+			throw new Exception( 'Webhook order account ' . esc_html( $accountId ) . ' is not a connected account.' );
+		}
+		// Orders placed before account routing have no account id.
+		return $repository->getDefault();
+	}
+
+	private function applyAccountFromWebhook( $msg ) {
+		$repository = new AccountRepository();
+		if ( ! $repository->registryExists() ) {
+			return;
+		}
+		$order = $this->orderFromWebhook( $msg );
+		if ( ! $order ) {
+			return;
+		}
+		try {
+			$account = $this->accountForWebhookOrder( $repository, $order );
+		} catch ( Exception $e ) {
+			return;
+		}
+		if ( $account instanceof ConnectedAccount ) {
+			ClientFactory::forAccount( $account );
+		}
+	}
+
+	/**
+	 * Resolve the order a webhook payload refers to, once per payload.
+	 *
+	 * @param string $msg
+	 * @return \WC_Order|null
+	 */
+	private function orderFromWebhook( $msg ) {
+		$key = md5( (string) $msg );
+		if ( ! array_key_exists( $key, $this->resolvedOrders ) ) {
+			$this->resolvedOrders[ $key ] = $this->lookupOrderFromWebhook( $msg );
+		}
+
+		return $this->resolvedOrders[ $key ];
+	}
+
+	/**
+	 * Read the order out of a webhook payload, without the memoisation.
+	 *
+	 * @param string $msg
+	 * @return \WC_Order|null
+	 */
+	private function lookupOrderFromWebhook( $msg ) {
+		$data = json_decode( (string) $msg, true );
+		if ( ! is_array( $data ) || empty( $data['name'] ) || empty( $data['data']['object'] ) || ! is_array( $data['data']['object'] ) ) {
+			return null;
+		}
+		$eventObjectType = explode( '.', (string) $data['name'] )[0];
+		if ( 'payment_intent' === $eventObjectType ) {
+			$paymentIntent = new StructPaymentIntent( $data['data']['object'] );
+			$orderId       = $this->getOrderIdForPaymentIntent( $paymentIntent );
+			if ( $orderId <= 0 ) {
+				return null;
+			}
+			$order = wc_get_order( $orderId );
+			return $order ? $order : null;
+		}
+		if ( 'refund' === $eventObjectType ) {
+			$refund       = new StructRefund( $data['data']['object'] );
+			$orderService = $this->getOrderService();
+			if ( '' !== $refund->getId() ) {
+				$order = $orderService->getOrderByAirwallexRefundId( $refund->getId() );
+				if ( $order ) {
+					return $order;
+				}
+			}
+			if ( '' === $refund->getPaymentIntentId() ) {
+				return null;
+			}
+			$order = $orderService->getOrderByPaymentIntentId( $refund->getPaymentIntentId() );
+			return $order ? $order : null;
+		}
+		return null;
 	}
 
 	/**

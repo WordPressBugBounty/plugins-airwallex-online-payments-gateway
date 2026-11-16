@@ -2,6 +2,9 @@
 
 namespace Airwallex\Services;
 
+use Airwallex\Account\AccountRepository;
+use Airwallex\Account\ClientFactory;
+use Airwallex\Account\ConnectedAccount;
 use Airwallex\Gateways\Card;
 use Airwallex\Gateways\ExpressCheckout;
 use Airwallex\PayappsPlugin\CommonLibrary\Gateway\AWXClientAPI\AbstractApi;
@@ -9,6 +12,7 @@ use Automattic\WooCommerce\Internal\DataStores\Orders\OrdersTableDataStore;
 use Automattic\WooCommerce\Utilities\OrderUtil;
 use Exception;
 use WC_Order;
+use Airwallex\PayappsPlugin\CommonLibrary\Gateway\AWXClientAPI\Customer\Retrieve as RetrieveCustomer;
 use Airwallex\PayappsPlugin\CommonLibrary\Gateway\AWXClientAPI\PaymentIntent\Retrieve as RetrievePaymentIntent;
 use Airwallex\PayappsPlugin\CommonLibrary\Struct\PaymentIntent as StructPaymentIntent;
 use Airwallex\PayappsPlugin\CommonLibrary\Util\AmountHelper;
@@ -20,6 +24,8 @@ use Airwallex\Services\LogService;
 class OrderService {
     protected static $instance = null;
 
+    private static $resolvedCustomerIds = array();
+
     const META_KEY_PREFIX_PAYMENT_PROCESSED = 'airwallex_payment_processed_';
     const META_KEY_INTENT_ID = '_tmp_airwallex_payment_intent';
     const META_KEY_ORDER_ORIGINAL_CURRENCY = '_tmp_airwallex_order_original_currency';
@@ -28,8 +34,10 @@ class OrderService {
     const META_KEY_AIRWALLEX_CONSENT_ID = 'airwallex_consent_id';
     const META_KEY_AIRWALLEX_PAYMENT_METHOD_TYPE = 'airwallex_payment_method_type';
     const META_KEY_AIRWALLEX_GATEWAY_ID = 'airwallex_gateway_id';
+    const META_KEY_CHECKOUT_SESSION = '_airwallex_checkout_session_id';
     const META_KEY_AIRWALLEX_PAYMENT_CLIENT_RATE = '_tmp_airwallex_payment_client_rate';
     const META_KEY_PPCP_PAYPAL_ORDER_ID = '_ppcp_paypal_order_id';
+    const META_KEY_UPSELL_CONSUMED_PAYMENT_INTENTS = '_airwallex_upsell_consumed_payment_intents';
     const META_REFUND_ID = '_airwallex_refund_id_';
 
     public static function getInstance() {
@@ -181,6 +189,9 @@ class OrderService {
 	 * @return WC_Order|null
 	 */
 	public function getOrderByPaymentIntentId( $paymentIntentId ) {
+		if ( ! is_string( $paymentIntentId ) || '' === trim( $paymentIntentId ) ) {
+			return null;
+		}
 		global $wpdb;
 		$orderId = null;
 		if ( class_exists(OrderUtil::class ) && OrderUtil::custom_orders_table_usage_is_enabled() ) {
@@ -194,8 +205,11 @@ class OrderService {
 					WHERE
 						type = 'shop_order'
 							AND
+						payment_method LIKE %s
+							AND
 						transaction_id = %s",
 					array(
+						'airwallex_%',
 						$paymentIntentId,
 					)
 				)
@@ -211,11 +225,13 @@ class OrderService {
 					'
 					SELECT p.ID FROM ' . $wpdb->posts . ' p
 						JOIN ' . $wpdb->postmeta . " pm ON (p.ID = pm.post_id AND pm.meta_key = '_transaction_id')
+						JOIN " . $wpdb->postmeta . " pm_payment ON (p.ID = pm_payment.post_id AND pm_payment.meta_key = '_payment_method' AND pm_payment.meta_value LIKE %s)
 					WHERE
 						p.post_type = 'shop_order'
 							AND
 						pm.meta_value = %s",
 					array(
+						'airwallex_%',
 						$paymentIntentId,
 					)
 				)
@@ -249,7 +265,7 @@ class OrderService {
 			$row = $wpdb->get_row(
 				$wpdb->prepare(
 					// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table names interpolated from trusted WC class, escaped via esc_sql().
-					"SELECT o.id FROM {$ordersTable} o JOIN {$ordersTable} o_parent ON (o.parent_order_id = o_parent.id) JOIN {$metaTable} pm ON (o.id = pm.order_id AND pm.meta_key = '_refund_amount') LEFT JOIN {$metaTable} pm_refund_id ON (o.id = pm.order_id AND pm.meta_key = '_airwallex_refund_id')
+					"SELECT o.id FROM {$ordersTable} o JOIN {$ordersTable} o_parent ON (o.parent_order_id = o_parent.id) JOIN {$metaTable} pm ON (o.id = pm.order_id AND pm.meta_key = '_refund_amount') LEFT JOIN {$metaTable} pm_refund_id ON (o.id = pm_refund_id.order_id AND pm_refund_id.meta_key = '_airwallex_refund_id')
 							WHERE
 								o_parent.payment_method LIKE %s
 									AND
@@ -286,7 +302,7 @@ class OrderService {
 							 ' . $wpdb->posts . ' p
 							 JOIN ' . $wpdb->postmeta . " pm ON (p.ID = pm.post_id AND pm.meta_key = '_refund_amount')
 							 JOIN " . $wpdb->postmeta . " pm_payment ON (p.post_parent = pm_payment.post_id AND pm_payment.meta_key = '_payment_method' AND  pm_payment.meta_value LIKE %s)
-							 LEFT JOIN " . $wpdb->postmeta . " pm_refund_id ON (p.ID = pm.post_id AND pm.meta_key = '_airwallex_refund_id')
+							 LEFT JOIN " . $wpdb->postmeta . " pm_refund_id ON (p.ID = pm_refund_id.post_id AND pm_refund_id.meta_key = '_airwallex_refund_id')
 							WHERE
 								p.post_type = 'shop_order_refund'
 									AND
@@ -323,6 +339,9 @@ class OrderService {
 	 * @return null|string
 	 */
 	public function getRefundIdByAirwallexRefundId( $refundId ) {
+		if ( ! is_string( $refundId ) || '' === trim( $refundId ) ) {
+			return null;
+		}
 		global $wpdb;
 		if ( class_exists(OrderUtil::class ) && OrderUtil::custom_orders_table_usage_is_enabled() ) {
 			// HPOS enabled
@@ -376,6 +395,9 @@ class OrderService {
 	 * @return bool|WC_Order
 	 */
 	public function getOrderByAirwallexRefundId( $refundId ) {
+		if ( ! is_string( $refundId ) || '' === trim( $refundId ) ) {
+			return false;
+		}
 		global $wpdb;
 		if ( class_exists(OrderUtil::class ) && OrderUtil::custom_orders_table_usage_is_enabled() ) {
 			// HPOS enabled
@@ -411,24 +433,133 @@ class OrderService {
 	/**
 	 * Get airwallex customer ID
 	 *
-	 * @param int $wordpressCustomerId
+	 * A customer belongs to one connected account, so the caller must say which
+	 * account it means. Pass $account whenever it is known; callers that leave
+	 * it out fall back to the account ClientFactory currently holds, which is
+	 * only correct when the account was activated immediately before this call.
+	 *
+	 * @param int                   $wordpressCustomerId
+	 * @param ConnectedAccount|null $account
 	 * @return int|mixed
 	 * @throws Exception
 	 */
-	public function getAirwallexCustomerId( $wordpressCustomerId ) {
-		$metaKey = 'airwallex_customer_id';
-		$merchantInfo = Util::getMerchantInfoFromJwtToken();
-		if ($merchantInfo && !empty($merchantInfo['accountId'])) {
-			$metaKey = 'airwallex_customer_id_' . $merchantInfo['accountId'];
+	public function getAirwallexCustomerId( $wordpressCustomerId, $account = null ) {
+		$wordpressCustomerId = (int) $wordpressCustomerId;
+		// Even for guests buying subscriptions or Autoship items, WooCommerce
+		// creates and authenticates the WP user in process_customer() before
+		// invoking process_payment(), so a valid caller always has an ID > 0.
+		if ( $wordpressCustomerId <= 0 ) {
+			throw new Exception( 'A positive WordPress customer ID is required.' );
 		}
-		$airwallexCustomerId = get_user_meta( $wordpressCustomerId, $metaKey, true );
-		if ( $airwallexCustomerId ) {
+		$accountId = $this->customerAccountId( $account );
+		$cacheKey  = (string) $wordpressCustomerId . '|' . $accountId;
+		if ( array_key_exists( $cacheKey, self::$resolvedCustomerIds ) ) {
+			return self::$resolvedCustomerIds[ $cacheKey ];
+		}
+		$resolve = function () use ( $wordpressCustomerId, $accountId ) {
+			$metaKey             = '' !== $accountId ? 'airwallex_customer_id_' . $accountId : 'airwallex_customer_id';
+			$airwallexCustomerId = get_user_meta( $wordpressCustomerId, $metaKey, true );
+			if ( $airwallexCustomerId && $this->customerExistsOnCurrentAccount( $airwallexCustomerId ) ) {
+				return $airwallexCustomerId;
+			}
+			if ( $airwallexCustomerId ) {
+				delete_user_meta( $wordpressCustomerId, $metaKey );
+				LogService::getInstance()->debug( 'Airwallex customer ' . $airwallexCustomerId . ' was not found on the current account. Creating a new customer.' );
+			}
+			$customer            = ( new CreateAirwallexCustomer() )->setCustomerId( (string) $wordpressCustomerId )->send();
+			$airwallexCustomerId = $customer->getId();
+			update_user_meta( $wordpressCustomerId, $metaKey, $airwallexCustomerId );
 			return $airwallexCustomerId;
-		}
-		$customer = (new CreateAirwallexCustomer())->setCustomerId((string)$wordpressCustomerId)->send();
-		$airwallexCustomerId = $customer->getId();
-		update_user_meta( $wordpressCustomerId, $metaKey, $airwallexCustomerId );
+		};
+		// Reading and creating the customer must use the account the meta key
+		// names, not whichever account the global config holds.
+		$airwallexCustomerId = $account instanceof ConnectedAccount
+			? ClientFactory::withAccount( $account, $resolve )
+			: $resolve();
+		self::$resolvedCustomerIds[ $cacheKey ] = $airwallexCustomerId;
 		return $airwallexCustomerId;
+	}
+
+	/**
+	 * A stored customer id from another account comes back as resource_not_found.
+	 * Any other failure leaves the stored id in place.
+	 *
+	 * @param string $customerId
+	 * @return bool
+	 */
+	private function customerExistsOnCurrentAccount( $customerId ) {
+		try {
+			( new RetrieveCustomer() )->setCustomerId( (string) $customerId )->send();
+			return true;
+		} catch ( \Throwable $e ) {
+			$error = json_decode( $e->getMessage(), true );
+			if ( is_array( $error ) && isset( $error['code'] ) && AbstractApi::ERROR_RESOURCE_NOT_FOUND === $error['code'] ) {
+				return false;
+			}
+			return true;
+		}
+	}
+
+	/**
+	 * Account that owns the customer record, as an account id.
+	 *
+	 * @param ConnectedAccount|null $account
+	 * @return string
+	 */
+	private function customerAccountId( $account ) {
+		if ( $account instanceof ConnectedAccount && '' !== $account->getAccountId() ) {
+			return $account->getAccountId();
+		}
+		$current = ClientFactory::current();
+		if ( $current instanceof ConnectedAccount && '' !== $current->getAccountId() ) {
+			return $current->getAccountId();
+		}
+		$merchantInfo = Util::getMerchantInfoFromJwtToken();
+		if ( $merchantInfo && ! empty( $merchantInfo['accountId'] ) ) {
+			return (string) $merchantInfo['accountId'];
+		}
+		return '';
+	}
+
+	/**
+	 * Customer id for the account an order is routed to. Use this instead of
+	 * relying on an earlier ClientFactory call having set the right account.
+	 *
+	 * @param int    $wordpressCustomerId
+	 * @param object $order
+	 * @param string $env
+	 * @return int|mixed
+	 * @throws Exception
+	 */
+	public function getAirwallexCustomerIdForOrder( $wordpressCustomerId, $order, $env = '' ) {
+		$wordpressCustomerId = (int) $wordpressCustomerId;
+		if ( is_object( $order ) ) {
+			$orderCustomerId = is_callable( array( $order, 'get_customer_id' ) )
+				? (int) $order->get_customer_id( '' )
+				: ( is_callable( array( $order, 'get_user_id' ) ) ? (int) $order->get_user_id( '' ) : $wordpressCustomerId );
+			if ( $orderCustomerId !== $wordpressCustomerId ) {
+				throw new Exception( 'WordPress customer ID does not match the order owner.' );
+			}
+		}
+		$account = ( new AccountRepository() )->getForOrder( $order, $env );
+		return $this->getAirwallexCustomerId( $wordpressCustomerId, $account );
+	}
+
+	/**
+	 * Customer id for a specific account id. Falls back to the implicit current
+	 * account when the id is not in the registry.
+	 *
+	 * @param int    $wordpressCustomerId
+	 * @param string $accountId
+	 * @param string $env
+	 * @return int|mixed
+	 * @throws Exception
+	 */
+	public function getAirwallexCustomerIdForAccountId( $wordpressCustomerId, $accountId, $env = '' ) {
+		$account = '' !== (string) $accountId
+			? ( new AccountRepository() )->getByAccountId( $accountId, $env )
+			: null;
+		return $this->getAirwallexCustomerId( $wordpressCustomerId, $account );
 	}
 
 	public function containsSubscription( $orderId ) {
@@ -438,14 +569,17 @@ class OrderService {
 	protected function getPendingPaymentOrdersIds() {
 		global $wpdb;
 
+		$cutoffGmt = gmdate( 'Y-m-d H:i:s', strtotime( '-2 months' ) );
+
 		if ( class_exists(OrderUtil::class ) && OrderUtil::custom_orders_table_usage_is_enabled() ) {
 			// HPOS enabled
 			$ordersTable = esc_sql( OrdersTableDataStore::get_orders_table_name() );
 			$metaTable   = esc_sql( OrdersTableDataStore::get_meta_table_name() );
 			// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Cron-driven scan for pending Airwallex orders; table names from trusted WC class, escaped via esc_sql(); cannot be cached as we need fresh status each tick.
 			return $wpdb->get_col(
-				// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table names interpolated from trusted WC class, escaped via esc_sql().
-				"SELECT wc_order.id FROM {$ordersTable} wc_order LEFT JOIN {$metaTable} order_meta_intent_not_found ON (wc_order.id = order_meta_intent_not_found.order_id AND order_meta_intent_not_found.meta_key = '_airwallex_payment_intent_not_found')
+				$wpdb->prepare(
+					// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table names interpolated from trusted WC class, escaped via esc_sql().
+					"SELECT wc_order.id FROM {$ordersTable} wc_order LEFT JOIN {$metaTable} order_meta_intent_not_found ON (wc_order.id = order_meta_intent_not_found.order_id AND order_meta_intent_not_found.meta_key = '_airwallex_payment_intent_not_found')
 					WHERE
 						payment_method = 'airwallex_card'
 							AND
@@ -453,13 +587,18 @@ class OrderService {
 							AND
 						status = 'wc-pending'
 							AND
-						order_meta_intent_not_found.meta_value IS NULL"
+						wc_order.date_created_gmt >= %s
+							AND
+						order_meta_intent_not_found.meta_value IS NULL",
+					$cutoffGmt
+				)
 			);
 		} else {
 			// HPOS disabled
 			// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,PluginCheck.Security.DirectDB.UnescapedDBParameter -- Cron-driven scan for pending Airwallex orders; table names from trusted $wpdb properties; cannot be cached as we need fresh status each tick.
 			return $wpdb->get_col(
-				'
+				$wpdb->prepare(
+					'
 					SELECT p.ID FROM ' . $wpdb->posts . ' p
 						JOIN ' . $wpdb->postmeta . " pm ON (p.ID = pm.post_id AND pm.meta_key = '_payment_method' AND pm.meta_value = 'airwallex_card')
 						LEFT JOIN " . $wpdb->postmeta . " pm_intent_not_found ON (p.ID = pm_intent_not_found.post_id AND pm_intent_not_found.meta_key = '_airwallex_payment_intent_not_found')
@@ -468,7 +607,11 @@ class OrderService {
 							AND
 						p.post_status = 'wc-pending'
 							AND
-						pm_intent_not_found.meta_value IS NULL"
+						p.post_date_gmt >= %s
+							AND
+						pm_intent_not_found.meta_value IS NULL",
+					$cutoffGmt
+				)
 			);
 		}
 	}
@@ -497,6 +640,7 @@ class OrderService {
 				}
 				if ( Card::GATEWAY_ID === $paymentMethod ) {
 					try {
+						ClientFactory::forOrder( $order );
 						/** @var StructPaymentIntent $paymentIntent */
 						$paymentIntent = (new RetrievePaymentIntent())->setPaymentIntentId($paymentIntentId)->send();
 					} catch ( Exception $e ) {
@@ -509,7 +653,7 @@ class OrderService {
 						}
 						$logService->error( 'checkPendingTransactions failed for order #' . $order->get_id() . ' with paymentIntent ' . $paymentIntentId );
 						$logService->error( $e->getMessage(), __METHOD__ );
-						return;
+						continue;
 					}
 					try {
 						( new OrderService() )->setPaymentSuccess( $order, $paymentIntent, __METHOD__ );
@@ -534,9 +678,13 @@ class OrderService {
 			if ( function_exists( 'wcs_get_subscriptions_for_order' ) ) {
 				$subscriptions = wcs_get_subscriptions_for_order( $orderId );
 				if ( !empty( $subscriptions ) ) {
+					$accountId = (string) $order->get_meta( ConnectedAccount::ORDER_META_ACCOUNT_ID );
 					foreach ( $subscriptions as $subscription ) {
 						$subscription->update_meta_data( OrderService::META_KEY_AIRWALLEX_CONSENT_ID, $paymentIntent->getPaymentConsentId() );
 						$subscription->update_meta_data( OrderService::META_KEY_AIRWALLEX_CUSTOMER_ID, $paymentIntent->getCustomerId() );
+						if ( '' !== $accountId ) {
+							$subscription->update_meta_data( ConnectedAccount::ORDER_META_ACCOUNT_ID, $accountId );
+						}
 						$subscription->save_meta_data();
 					}
 				}
@@ -635,6 +783,8 @@ class OrderService {
 				$order->add_meta_data( $metaKey, 'processed' );
 				$order->save_meta_data();
 				$order->add_order_note( __( 'Airwallex payment complete', 'airwallex-online-payments-gateway' ) );
+				$this->addCardAuthenticationNotes( $order, $paymentIntent );
+				CheckoutFunnelLog::checkoutSucceeded( $order, $paymentIntent->getId(), $referrer );
 				LogService::getInstance()->debug( $referrer . ': paymentCompleteByCapture', array('payment_intent_id' => $paymentIntent->getId()) );
 			}
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- COMMIT for the SELECT...FOR UPDATE row lock during payment capture; cannot be cached.
@@ -688,6 +838,8 @@ class OrderService {
 						$order->add_meta_data(  $metaKey, 'processed' );
 						$order->save_meta_data();
 						$order->add_order_note( __( 'Airwallex payment captured', 'airwallex-online-payments-gateway' ) );
+						$this->addCardAuthenticationNotes( $order, $paymentIntent );
+						CheckoutFunnelLog::checkoutSucceeded( $order, $paymentIntent->getId(), $referrer );
 						$logService->debug( $referrer . ' payment success: ' . $paymentIntent->getId());
 					} else {
 						$logService->error( $referrer . ' payment capture failed: ' . $paymentIntent->getId() );
@@ -706,6 +858,8 @@ class OrderService {
 					$order->add_meta_data(  $metaKey, 'processed' );
 					$order->save_meta_data();
 					$order->add_order_note( __( 'Airwallex payment authorized', 'airwallex-online-payments-gateway' ) );
+					$this->addCardAuthenticationNotes( $order, $paymentIntent );
+					CheckoutFunnelLog::checkoutSucceeded( $order, $paymentIntent->getId(), $referrer );
 				}
 			}
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- COMMIT for the SELECT...FOR UPDATE row lock during payment authorize; cannot be cached.
@@ -725,6 +879,9 @@ class OrderService {
 		if ( empty( $order ) ) {
 			throw new Exception( esc_html__( 'Order not found.', 'airwallex-online-payments-gateway' ) );
 		}
+
+		// Account stored on the order. An order with no marker uses the current default.
+		ClientFactory::forOrder( $order );
 
 		/** @var StructPaymentIntent $paymentIntent */
 		$metadata = $paymentIntent->getMetadata();
@@ -748,6 +905,87 @@ class OrderService {
 		} elseif ( $paymentIntent->isAuthorized() ) {
 			$this->paymentCompleteByAuthorize($order, $referrer, $paymentIntent);
 		}
+	}
+
+	/**
+	 * Record AVS and 3DS notes once inside the payment-processed lock so
+	 * refreshing the confirmation URL cannot duplicate them.
+	 *
+	 * @param WC_Order            $order
+	 * @param StructPaymentIntent $paymentIntent
+	 * @return void
+	 */
+	private function addCardAuthenticationNotes( $order, StructPaymentIntent $paymentIntent ) {
+		if ( StructPaymentIntent::PAYMENT_METHOD_TYPE_CARD !== strtolower( (string) $paymentIntent->getPaymentMethodType() ) ) {
+			return;
+		}
+		if ( ! is_object( $order ) || ! is_callable( array( $order, 'add_order_note' ) ) ) {
+			return;
+		}
+		$order->add_order_note( $this->getCardAVSResult( $paymentIntent ) );
+		$order->add_order_note( $this->getThreeDSAuthenticationData( $paymentIntent ) );
+	}
+
+	/**
+	 * @param StructPaymentIntent|\Airwallex\Struct\PaymentIntent $paymentIntent
+	 * @return string
+	 */
+	public function getCardAVSResult( $paymentIntent ) {
+		$attempt        = $paymentIntent->getLatestPaymentAttempt();
+		$additionalInfo = array(
+			'avs_check' => $attempt['authentication_data']['avs_result'] ?? '',
+			'brand'     => $attempt['payment_method']['card']['brand'] ?? '',
+			'last4'     => $attempt['payment_method']['card']['last4'] ?? '',
+			'cvc_check' => $attempt['authentication_data']['cvc_result'] ?? '',
+		);
+
+		return sprintf(
+			'<p>%1$s</p>
+			<ul>
+				<li>%2$s</li>
+				<li>%3$s</li>
+				<li>%4$s</li>
+				<li>%5$s</li>
+			</ul>',
+			__( 'Address Verification Result', 'airwallex-online-payments-gateway' ),
+			__( 'AVS:', 'airwallex-online-payments-gateway' ) . ' ' . esc_html( $additionalInfo['avs_check'] ),
+			__( 'Card Brand:', 'airwallex-online-payments-gateway' ) . ' ' . esc_html( strtoupper( $additionalInfo['brand'] ) ),
+			__( 'Card Last Digits:', 'airwallex-online-payments-gateway' ) . ' ' . esc_html( $additionalInfo['last4'] ),
+			__( 'CVC:', 'airwallex-online-payments-gateway' ) . ' ' . esc_html( $additionalInfo['cvc_check'] )
+		);
+	}
+
+	/**
+	 * @param StructPaymentIntent|\Airwallex\Struct\PaymentIntent $paymentIntent
+	 * @return string
+	 */
+	public function getThreeDSAuthenticationData( $paymentIntent ) {
+		$attempt  = $paymentIntent->getLatestPaymentAttempt();
+		$authData = array(
+			'threeDS_triggered' => ! empty( $attempt['authentication_data']['ds_data']['version'] ),
+			'frictionless'      => $attempt['authentication_data']['ds_data']['frictionless'] ?? '',
+			'authenticated'     => $attempt['authentication_data']['ds_data']['pa_res_status'] ?? '',
+		);
+
+		return $authData['threeDS_triggered'] ? sprintf(
+			'<p>%1$s</p>
+			<ul>
+				<li>%2$s</li>
+				<li>%3$s</li>
+				<li>%4$s</li>
+			</ul>',
+			__( '3D Secure Data', 'airwallex-online-payments-gateway' ),
+			__( 'Triggered:', 'airwallex-online-payments-gateway' ) . ' ' . __( 'Y - Triggered', 'airwallex-online-payments-gateway' ),
+			__( 'Frictionless:', 'airwallex-online-payments-gateway' ) . ' ' . esc_html( StructPaymentIntent::THREE_DS_FRICTIONLESS_MAP[ $authData['frictionless'] ] ?? $authData['frictionless'] ),
+			__( 'Authenticated:', 'airwallex-online-payments-gateway' ) . ' ' . esc_html( StructPaymentIntent::THREE_DS_AUTHENTICATED_MAP[ $authData['authenticated'] ] ?? $authData['authenticated'] )
+		) : sprintf(
+			'<p>%1$s</p>
+			<ul>
+				<li>%2$s</li>
+			</ul>',
+			__( '3D Secure Data', 'airwallex-online-payments-gateway' ),
+			__( 'Triggered:', 'airwallex-online-payments-gateway' ) . ' ' . __( 'N - Not Triggered', 'airwallex-online-payments-gateway' )
+		);
 	}
 
 	/**
@@ -783,16 +1021,32 @@ class OrderService {
 	/**
 	 * Checkout total stored with the intent, before any upsell is added to the order.
 	 *
+	 * Only trust the stored original checkout total after a FunnelKit upsell has
+	 * actually been consumed on the order; otherwise an unpaid order whose cart
+	 * was upgraded before paying a stale intent would validate against the old
+	 * smaller amount.
+	 *
 	 * @param WC_Order $order
 	 * @return array
 	 */
 	private function checkoutAmountDue( $order ) {
-		$amount   = $order->get_meta( self::META_KEY_ORDER_ORIGINAL_AMOUNT, true );
-		$currency = strtoupper( (string) $order->get_meta( self::META_KEY_ORDER_ORIGINAL_CURRENCY, true ) );
-		if ( is_numeric( $amount ) && '' !== $currency ) {
-			return array( (float) $amount, $currency );
+		if ( $this->hasConsumedUpsellIntents( $order ) ) {
+			$amount   = $order->get_meta( self::META_KEY_ORDER_ORIGINAL_AMOUNT, true );
+			$currency = strtoupper( (string) $order->get_meta( self::META_KEY_ORDER_ORIGINAL_CURRENCY, true ) );
+			if ( is_numeric( $amount ) && '' !== $currency ) {
+				return array( (float) $amount, $currency );
+			}
 		}
 		return array( (float) $order->get_total(), strtoupper( (string) $order->get_currency() ) );
+	}
+
+	private function hasConsumedUpsellIntents( $order ) {
+		if ( ! is_object( $order ) || ! is_callable( array( $order, 'get_meta' ) ) ) {
+			return false;
+		}
+		$raw     = $order->get_meta( self::META_KEY_UPSELL_CONSUMED_PAYMENT_INTENTS, true );
+		$decoded = is_string( $raw ) && '' !== $raw ? json_decode( $raw, true ) : null;
+		return is_array( $decoded ) && ! empty( $decoded );
 	}
 
 	/**
@@ -842,23 +1096,27 @@ class OrderService {
 	}
 
 	/**
-	 * Set temporary order status after the payment is declined
+	 * Set temporary order status after the payment is declined.
+	 *
+	 * Returns false when the Payment Intent cannot be read on the order's account,
+	 * so the caller does not report the status change as done.
 	 *
 	 * @param WC_Order $order
-	 * @return void
+	 * @return bool
 	 */
 	public function setTemporaryOrderStateAfterDecline( $order ) {
 		$paymentIntentId = $order->get_transaction_id() ?: $order->get_meta(OrderService::META_KEY_INTENT_ID);
 		if ($paymentIntentId) {
 			try {
+				ClientFactory::forOrder( $order );
 				/** @var StructPaymentIntent $paymentIntent */
 				$paymentIntent = (new RetrievePaymentIntent())->setPaymentIntentId($paymentIntentId)->send();
 				if ($paymentIntent->isAuthorized() || $paymentIntent->isCaptured()) {
-					return;		
+					return true;
 				}
 			} catch (Exception $e) {
 				LogService::getInstance()->error($e->getMessage(), __METHOD__);
-				return;
+				return false;
 			}
 
 		}
@@ -868,13 +1126,14 @@ class OrderService {
 			$completedStatuses = [OrderStatus::PROCESSING, OrderStatus::COMPLETED];
 		}
 		if (in_array($order->get_status(), $completedStatuses, true)) {
-			return;		
+			return true;
 		}
 
 		$orderStatus = get_option( 'airwallex_temporary_order_status_after_decline' );
 		if ( $orderStatus ) {
 			$order->update_status( $orderStatus, 'Airwallex status update (decline)' );
 		}
+		return true;
 	}
 
 	/**
@@ -892,11 +1151,14 @@ class OrderService {
 		$orderId = $order->get_id();
 		$tableName = esc_sql( $this->getOrderMetaTableName() );
 		$orderIdColumnName = esc_sql( $this->getOrderIdColumnNameFromMetaTable() );
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- START TRANSACTION for the SELECT...FOR UPDATE row lock while marking a payment pending; cannot be cached.
 		if ( false === $wpdb->query( 'START TRANSACTION' ) ) {
 			throw new Exception( 'Unable to start pending payment transaction.' );
 		}
 		try {
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- SELECT...FOR UPDATE row lock while marking a payment pending; cannot be cached.
 			$lockedRow = $wpdb->get_row( $wpdb->prepare(
+				// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Table and column names come from trusted internal helpers and are escaped with esc_sql().
 				"SELECT * FROM {$tableName} WHERE {$orderIdColumnName} = %d AND meta_key = %s FOR UPDATE",
 				$orderId,
 				self::META_KEY_INTENT_ID
@@ -913,10 +1175,12 @@ class OrderService {
 			) {
 				$freshOrder->update_status( $orderStatus, 'Airwallex status update (pending)' );
 			}
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- COMMIT for the SELECT...FOR UPDATE row lock while marking a payment pending; cannot be cached.
 			if ( false === $wpdb->query( 'COMMIT' ) ) {
 				throw new Exception( 'Unable to commit pending payment transaction.' );
 			}
 		} catch ( \Exception $exception ) {
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- ROLLBACK for the SELECT...FOR UPDATE row lock while marking a payment pending; cannot be cached.
 			$wpdb->query( 'ROLLBACK' );
 			throw $exception;
 		}

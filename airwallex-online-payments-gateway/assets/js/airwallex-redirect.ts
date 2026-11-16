@@ -3,6 +3,7 @@ import {
     getLocaleFromBrowserLanguage
 } from "./utils";
 import { RedirectUrl } from "./redirectUrl";
+import { logBrowserConfirm, logFailure, trackRendered } from "./checkout-funnel";
 
 interface RedirectDataResponse {
     data?: {
@@ -11,6 +12,7 @@ interface RedirectDataResponse {
         containerId: string;
         orderId: string | number;
         paymentIntentId: string;
+        sessionId?: string;
     };
 }
 
@@ -52,20 +54,30 @@ jQuery(function ($) {
             containerId,
             orderId,
             paymentIntentId,
+            sessionId,
         } = redirectData.data;
 
         let { confirmationUrl } = awxCommonData;
+        const paymentMethod = location.href.includes('wechat') ? 'wechatpay' : (location.href.includes('card') ? 'card' : 'apm');
         const element = Airwallex!.createElement(elementType as Parameters<NonNullable<typeof Airwallex>['createElement']>[0], elementOptions);
         if (!element) return;
+        let mountedContainer = document.getElementById(containerId);
         element.mount(containerId);
+        trackRendered(paymentMethod, sessionId);
         const waitElementInterval = setInterval(function () {
-            if (document.getElementById(containerId) && !document.querySelector(`#${containerId} iframe`)) {
+            const container = document.getElementById(containerId);
+            if (container && !document.querySelector(`#${containerId} iframe`)) {
+                const containerReplaced = container !== mountedContainer;
                 try {
                     element.mount(containerId);
+                    mountedContainer = container;
+                    if (containerReplaced) {
+                        trackRendered(paymentMethod, sessionId);
+                    }
                 } catch(e) {
                     console.warn(e);
                 }
-            } else if (document.getElementById(containerId) && document.querySelector(`#${containerId} iframe`)) {
+            } else if (container && document.querySelector(`#${containerId} iframe`)) {
                 clearInterval(waitElementInterval);
             }
         }, 1000);
@@ -84,7 +96,12 @@ jQuery(function ($) {
                 successMessage.style.display = 'block';
             }
             confirmationUrl += confirmationUrl.indexOf('?') !== -1 ? '&' : '?';
-            location.href = `${confirmationUrl}order_id=${orderId}&intent_id=${paymentIntentId}&order_ref=${encodeURIComponent(orderKey)}&is_airwallex_save_checked=true`;
+            logBrowserConfirm(paymentIntentId, paymentMethod);
+            const saveCardParam = elementOptions?.customer_id ? '&is_airwallex_save_checked=true' : '';
+            location.href = `${confirmationUrl}order_id=${orderId}&intent_id=${paymentIntentId}&order_ref=${encodeURIComponent(orderKey)}${saveCardParam}`;
+        });
+        window.addEventListener('onClickConfirmButton', () => {
+            logBrowserConfirm(paymentIntentId, paymentMethod);
         });
 
         window.addEventListener('onError', (event: Event) => {
@@ -93,6 +110,7 @@ jQuery(function ($) {
             if (errorEl && detail?.error?.code === 'no_payment_methods') {
                 return;
             }
+            logFailure(paymentMethod);
             $.ajax({
                 url: awxCommonData.updateOrderStatusAfterPaymentDecline.url + '&security=' + awxCommonData.updateOrderStatusAfterPaymentDecline.nonce + "&order_id=" + orderId,
                 method: 'GET',

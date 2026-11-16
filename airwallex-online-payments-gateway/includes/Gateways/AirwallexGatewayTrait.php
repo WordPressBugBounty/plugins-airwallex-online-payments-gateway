@@ -2,6 +2,10 @@
 
 namespace Airwallex\Gateways;
 
+use Airwallex\Account\AccountRepository;
+use Airwallex\Account\AccountRouter;
+use Airwallex\Account\ClientFactory;
+use Airwallex\Account\ConnectedAccount;
 use Airwallex\Main;
 use Airwallex\Client\CardClient;
 use Airwallex\PayappsPlugin\CommonLibrary\Exception\RequestException;
@@ -13,7 +17,6 @@ use Exception;
 use Airwallex\Services\CacheService;
 use Airwallex\Services\LogService;
 use Airwallex\Services\OrderService;
-use WC_Subscriptions_Manager;
 use Airwallex\PayappsPlugin\CommonLibrary\UseCase\PaymentMethodType\GetList as GetPaymentMethodTypesList;
 use WC_HTTPS;
 use Airwallex\PayappsPlugin\CommonLibrary\Gateway\AWXClientAPI\PaymentIntent\Confirm as ConfirmPaymentIntentRequest;
@@ -186,41 +189,91 @@ trait AirwallexGatewayTrait {
 
 	public function do_subscription_payment( $amount, $order ) {
 		try {
-			$subscriptionId            = $order->get_meta( '_subscription_renewal' );
-			$subscription              = wcs_get_subscription( $subscriptionId );
-			$originalOrderId           = $subscription->get_parent();
-			$originalOrder             = wc_get_order( $originalOrderId );
-			$airwallexCustomerId       = $subscription->get_meta( OrderService::META_KEY_AIRWALLEX_CUSTOMER_ID ) ?: $originalOrder->get_meta( OrderService::META_KEY_AIRWALLEX_CUSTOMER_ID );
-			$airwallexPaymentConsentId = $subscription->get_meta( OrderService::META_KEY_AIRWALLEX_CONSENT_ID ) ?: $originalOrder->get_meta( OrderService::META_KEY_AIRWALLEX_CONSENT_ID );
-			$airwallexPaymentMethodType = $subscription->get_meta( OrderService::META_KEY_AIRWALLEX_PAYMENT_METHOD_TYPE ) ?: $originalOrder->get_meta( OrderService::META_KEY_AIRWALLEX_PAYMENT_METHOD_TYPE );
-			$paymentIntent             = CardClient::getInstance()->createPaymentIntent( $amount, $order->get_id(), false, $airwallexCustomerId, $airwallexPaymentMethodType );
+			$subscriptionId  = $order->get_meta( '_subscription_renewal' );
+			$subscription    = function_exists( 'wcs_get_subscription' ) ? wcs_get_subscription( $subscriptionId ) : null;
+			if ( ! is_object( $subscription ) ) {
+				throw new Exception( 'Subscription not found for renewal order: ' . $order->get_id() );
+			}
+			$originalOrderId = is_callable( array( $subscription, 'get_parent' ) ) ? $subscription->get_parent() : 0;
+			$originalOrder   = $originalOrderId ? wc_get_order( $originalOrderId ) : null;
+			if ( '' === (string) $order->get_meta( ConnectedAccount::ORDER_META_ACCOUNT_ID ) ) {
+				$subscriptionAccountId = (string) $subscription->get_meta( ConnectedAccount::ORDER_META_ACCOUNT_ID );
+				$parentAccountId       = is_object( $originalOrder ) ? (string) $originalOrder->get_meta( ConnectedAccount::ORDER_META_ACCOUNT_ID ) : '';
+				$accountId             = '' !== $subscriptionAccountId ? $subscriptionAccountId : $parentAccountId;
+				if ( '' !== $accountId ) {
+					$order->update_meta_data( ConnectedAccount::ORDER_META_ACCOUNT_ID, $accountId );
+					$order->save();
+				}
+			}
+			$airwallexCustomerId        = $subscription->get_meta( OrderService::META_KEY_AIRWALLEX_CUSTOMER_ID ) ?: ( is_object( $originalOrder ) ? $originalOrder->get_meta( OrderService::META_KEY_AIRWALLEX_CUSTOMER_ID ) : '' );
+			$airwallexPaymentConsentId  = $subscription->get_meta( OrderService::META_KEY_AIRWALLEX_CONSENT_ID ) ?: ( is_object( $originalOrder ) ? $originalOrder->get_meta( OrderService::META_KEY_AIRWALLEX_CONSENT_ID ) : '' );
+			$airwallexPaymentMethodType = $subscription->get_meta( OrderService::META_KEY_AIRWALLEX_PAYMENT_METHOD_TYPE ) ?: ( is_object( $originalOrder ) ? $originalOrder->get_meta( OrderService::META_KEY_AIRWALLEX_PAYMENT_METHOD_TYPE ) : '' );
+			$paymentIntent              = ClientFactory::forOrder( $order )->createPaymentIntent( $amount, $order->get_id(), false, $airwallexCustomerId, $airwallexPaymentMethodType );
+			$order->update_meta_data( OrderService::META_KEY_ORDER_ORIGINAL_CURRENCY, $order->get_currency() );
+			$order->update_meta_data( OrderService::META_KEY_ORDER_ORIGINAL_AMOUNT, $amount );
 			$order->update_meta_data( OrderService::META_KEY_INTENT_ID, $paymentIntent->getId() );
+			if ( '' === (string) $order->get_meta( ConnectedAccount::ORDER_META_ACCOUNT_ID ) ) {
+				$chargedAccount = ClientFactory::current();
+				if ( $chargedAccount instanceof ConnectedAccount && '' !== $chargedAccount->getAccountId() ) {
+					$order->update_meta_data( ConnectedAccount::ORDER_META_ACCOUNT_ID, $chargedAccount->getAccountId() );
+				}
+			}
+			$order->save();
 			/** @var StructPaymentIntent $paymentIntent */
 			if ( $paymentIntent->isAuthorized() || $paymentIntent->isCaptured() ) {
+				OrderService::getInstance()->setPaymentSuccess( $order, $paymentIntent, __METHOD__ );
 				return;
 			}
 			/** @var StructPaymentIntent $paymentIntentAfterCapture */
-			$paymentIntentAfterCapture = (new ConfirmPaymentIntentRequest())
-				->setPaymentIntentId($paymentIntent->getId())
-				->setPaymentConsentId($airwallexPaymentConsentId)
+			$paymentIntentAfterCapture = ( new ConfirmPaymentIntentRequest() )
+				->setPaymentIntentId( $paymentIntent->getId() )
+				->setPaymentConsentId( $airwallexPaymentConsentId )
 				->send();
 
-			if ( $paymentIntentAfterCapture->isCaptured() ) {
-				LogService::getInstance()->debug( 'capture successful: ' . $paymentIntent->getId() );
-				$order->add_order_note( 'Airwallex payment capture success' );
-				$order->payment_complete( $paymentIntent->getId() );
-			} else {
-				LogService::getInstance()->error( 'capture failed: ' . $paymentIntent->getId() );
-				$order->add_order_note( 'Airwallex payment failed capture' );
+			if ( $paymentIntentAfterCapture->isAuthorized() || $paymentIntentAfterCapture->isCaptured() ) {
+				OrderService::getInstance()->setPaymentSuccess( $order, $paymentIntentAfterCapture, __METHOD__ );
+				return;
 			}
+
+			LogService::getInstance()->error( 'capture failed: ' . $paymentIntent->getId() );
+			$order->add_order_note( 'Airwallex payment failed capture' );
+			throw new Exception( 'Airwallex payment failed capture: ' . $paymentIntent->getId() );
 		} catch ( Exception $e ) {
-			$subscriptionId            = $order->get_meta( '_subscription_renewal' );
-			$subscription              = wcs_get_subscription( $subscriptionId );
-			$originalOrderId           = $subscription->get_parent();
-			$originalOrder             = wc_get_order( $originalOrderId );
-			WC_Subscriptions_Manager::process_subscription_payment_failure_on_order($originalOrder);
+			$this->markSubscriptionPaymentFailed( $order, $e->getMessage() );
 			LogService::getInstance()->error( 'do_subscription_payment failed', $e->getMessage() );
-			RemoteLog::error( $e->getMessage(), RemoteLog::ON_PAYMENT_CONFIRMATION_ERROR);
+			RemoteLog::error( $e->getMessage(), RemoteLog::ON_PAYMENT_CONFIRMATION_ERROR );
+		}
+	}
+
+	/**
+	 * Record a renewal payment failure on this renewal order.
+	 *
+	 * Subscriptions 7.9+ can attach the failure to this order. Older releases only
+	 * expose payment_failed(), which marks the latest related order instead, so
+	 * that fallback is not used. Failing this order lets Subscriptions' own status
+	 * hook suspend the subscription when this order is the latest renewal.
+	 *
+	 * @param WC_Order $order  Renewal order.
+	 * @param string   $reason Failure reason.
+	 * @return void
+	 */
+	private function markSubscriptionPaymentFailed( $order, $reason = '' ) {
+		$subscriptionId = is_object( $order ) && is_callable( array( $order, 'get_meta' ) )
+			? $order->get_meta( '_subscription_renewal' )
+			: 0;
+		$subscription   = ( $subscriptionId && function_exists( 'wcs_get_subscription' ) )
+			? wcs_get_subscription( $subscriptionId )
+			: null;
+
+		if ( is_object( $subscription ) && is_callable( array( $subscription, 'payment_failed_for_related_order' ) ) ) {
+			$subscription->payment_failed_for_related_order( 'on-hold', $order );
+		}
+
+		if ( is_object( $order ) && is_callable( array( $order, 'update_status' ) ) ) {
+			$alreadyFailed = is_callable( array( $order, 'has_status' ) ) && $order->has_status( 'failed' );
+			if ( ! $alreadyFailed ) {
+				$order->update_status( 'failed', $reason );
+			}
 		}
 	}
 
@@ -262,6 +315,9 @@ trait AirwallexGatewayTrait {
 			return new \WP_Error( 'error', __( 'Airwallex payment intent was not found for this order.', 'airwallex-online-payments-gateway' ) );
 		}
 
+		// Account stored on the order. An order with no marker uses the current default.
+		ClientFactory::forOrder( $order );
+
 		$requestId = $orderService->getRefundRequestId( $order, $amount, $reason );
 
 		$refund = ( new CreateRefund() )
@@ -274,7 +330,7 @@ trait AirwallexGatewayTrait {
 
 		$metaKey = OrderService::META_REFUND_ID . $refund->getId();
 		if ( $order->meta_exists( $metaKey ) ) {
-			throw new Exception( "refund {$refund->getId()} already exist.", '1' );
+			throw new Exception( esc_html( 'refund ' . $refund->getId() . ' already exists.' ), '1' );
 		}
 
 		$order->add_order_note(
@@ -319,8 +375,8 @@ trait AirwallexGatewayTrait {
 
 		if (empty($orderId)) {
 			$errorMessage = 'Unable to retrieve a valid order ID.';
-			// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Diagnostic logging of the redirect-back query string; not used for any state change.
 			$diagnosticParams = [
+				// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Diagnostic logging of the redirect-back query string; cast to int and not used for any state change.
 				'order_id' => isset( $_GET['order_id'] ) ? (int) $_GET['order_id'] : null,
 			];
 			RemoteLog::error( json_encode(['msg' => $errorMessage, 'params' => $diagnosticParams]), RemoteLog::ON_PAYMENT_CONFIRMATION_ERROR);
@@ -351,7 +407,7 @@ trait AirwallexGatewayTrait {
 		return $order;
 	}
 
-	private function sessionOwnsOrder( $order ) {
+	protected function sessionOwnsOrder( $order ) {
 		if ( ! function_exists( 'WC' ) || ! WC()->session ) {
 			return false;
 		}
@@ -387,7 +443,15 @@ trait AirwallexGatewayTrait {
 		return $paymentMeta;
 	}
 
-	public function validate_subscription_payment_meta( $paymentMethodId, $paymentMethodData ) {
+	/**
+	 * Check the payment meta an admin saved against the consent it names.
+	 *
+	 * @param string            $paymentMethodId
+	 * @param array             $paymentMethodData
+	 * @param \WC_Subscription  $subscription      Absent on Subscriptions versions
+	 *                                             that fire the hook with two arguments.
+	 */
+	public function validate_subscription_payment_meta( $paymentMethodId, $paymentMethodData, $subscription = null ) {
 		if ( $paymentMethodId === $this->id ) {
 			if ( empty( $paymentMethodData['post_meta'][OrderService::META_KEY_AIRWALLEX_CUSTOMER_ID]['value'] ) ) {
 				throw new Exception( esc_html__('"Airwallex Customer ID" is required.', 'airwallex-online-payments-gateway') );
@@ -395,8 +459,18 @@ trait AirwallexGatewayTrait {
 			if ( empty( $paymentMethodData['post_meta'][OrderService::META_KEY_AIRWALLEX_CONSENT_ID]['value'] ) ) {
 				throw new Exception( esc_html__('"Airwallex Payment Consent ID" is required.', 'airwallex-online-payments-gateway') );
 			}
+			$consentId = $paymentMethodData['post_meta'][OrderService::META_KEY_AIRWALLEX_CONSENT_ID]['value'];
+			$retrieve  = function () use ( $consentId ) {
+				return (new RetrievePaymentConsent())->setPaymentConsentId($consentId)->send();
+			};
+			// The consent lives on the subscription's account. Reading it under
+			// whichever account happens to be current rejects valid details
+			// whenever the subscription is not on the default account.
+			$account = $this->subscriptionAccount( $subscription );
 			/** @var StructPaymentConsent $paymentConsent */
-			$paymentConsent = (new RetrievePaymentConsent())->setPaymentConsentId($paymentMethodData['post_meta'][OrderService::META_KEY_AIRWALLEX_CONSENT_ID]['value'])->send();
+			$paymentConsent = $account instanceof ConnectedAccount
+				? ClientFactory::withAccount( $account, $retrieve )
+				: $retrieve();
 			if ( empty($paymentConsent->getStatus()) || $paymentConsent->getStatus() !== StructPaymentConsent::STATUS_VERIFIED ) {
 				throw new Exception( esc_html__("Invalid Airwallex Payment Consent.", 'airwallex-online-payments-gateway') );
 			}
@@ -407,18 +481,85 @@ trait AirwallexGatewayTrait {
 	}
 
 	/**
+	 * Resolve the connected account a subscription is billed on, falling back to
+	 * the parent order's marker and then to the default account.
+	 *
+	 * @param \WC_Subscription|null $subscription
+	 * @param AccountRepository|null $repository
+	 * @return ConnectedAccount|null
+	 */
+	protected function subscriptionAccount( $subscription, $repository = null ) {
+		$repository = $repository instanceof AccountRepository ? $repository : new AccountRepository();
+
+		$accountId = '';
+		if ( is_object( $subscription ) && is_callable( array( $subscription, 'get_meta' ) ) ) {
+			$accountId = (string) $subscription->get_meta( ConnectedAccount::ORDER_META_ACCOUNT_ID, true );
+			if ( '' === $accountId && is_callable( array( $subscription, 'get_parent' ) ) ) {
+				$parent = $subscription->get_parent();
+				if ( is_object( $parent ) && is_callable( array( $parent, 'get_meta' ) ) ) {
+					$accountId = (string) $parent->get_meta( ConnectedAccount::ORDER_META_ACCOUNT_ID, true );
+				}
+			}
+		}
+		if ( '' === $accountId ) {
+			$accountId = (string) $repository->getDefaultAccountId();
+		}
+		if ( '' === $accountId ) {
+			return null;
+		}
+		return $repository->getByAccountId( $accountId );
+	}
+
+	/**
 	 * @param \WC_Subscription $subscription
 	 * @param \WC_Order        $order
 	 */
 	public function update_failing_payment_method( $subscription, $order ) {
 		$subscription->update_meta_data( OrderService::META_KEY_AIRWALLEX_CONSENT_ID, $order->get_meta( OrderService::META_KEY_AIRWALLEX_CONSENT_ID, true ) );
 		$subscription->update_meta_data( OrderService::META_KEY_AIRWALLEX_CUSTOMER_ID, $order->get_meta( OrderService::META_KEY_AIRWALLEX_CUSTOMER_ID, true ) );
+		$accountId = (string) $order->get_meta( ConnectedAccount::ORDER_META_ACCOUNT_ID, true );
+		if ( '' !== $accountId ) {
+			$subscription->update_meta_data( ConnectedAccount::ORDER_META_ACCOUNT_ID, $accountId );
+		}
 		$subscription->save();
+	}
+
+	/**
+	 * Activate the account the storefront should display, and return it so
+	 * callers can pass it on instead of reading it back implicitly.
+	 *
+	 * @return ConnectedAccount|null
+	 */
+	public function bindPreviewAccount() {
+		$account = ( new AccountRouter() )->resolveForPreview();
+		if ( $account instanceof ConnectedAccount && '' !== $account->getAccountId() ) {
+			ClientFactory::forAccount( $account );
+			return $account;
+		}
+		return null;
+	}
+
+	protected function previewMerchantInfo() {
+		$account = ( new AccountRouter() )->resolveForPreview();
+		if ( ! $account instanceof ConnectedAccount || '' === $account->getAccountId() ) {
+			return Util::getMerchantInfoFromJwtToken() ?: array();
+		}
+		try {
+			$token     = ClientFactory::forAccount( $account )->getToken();
+			$accountId = Util::accountIdFromJwt( is_string( $token ) ? $token : '' );
+			return '' !== $accountId ? array( 'accountId' => $accountId ) : array();
+		} catch ( Exception $e ) {
+			LogService::getInstance()->error( 'preview merchant info failed: ' . $e->getMessage() );
+			return array();
+		}
 	}
 
 	public function getActivePaymentMethodTypeItems() {
 		$cacheName = 'awxActivePaymentMethodTypes';
-		$cacheService = CacheService::getInstance();
+		$current   = ClientFactory::current();
+		$cacheService = $current instanceof ConnectedAccount
+			? ClientFactory::cacheServiceFor( $current )
+			: CacheService::getInstance();
 		$paymentMethodTypes = $cacheService->get( $cacheName );
 
 		if ( is_null( $paymentMethodTypes ) ) {
@@ -549,6 +690,9 @@ trait AirwallexGatewayTrait {
 
     public function isCheckoutContextPage()
     {
+        if ( function_exists( 'is_order_received_page' ) && is_order_received_page() ) {
+            return false;
+        }
         // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- WooCommerce-controlled query var; only checked for presence.
         return is_checkout() || is_account_page() || ! empty( $_REQUEST['change_payment_method'] );
     }

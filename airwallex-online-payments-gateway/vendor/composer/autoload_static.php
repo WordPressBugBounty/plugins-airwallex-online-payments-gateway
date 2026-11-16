@@ -4,10 +4,10 @@
 
 namespace Composer\Autoload;
 
-class ComposerStaticInit347dc9b0d2032dba635a49cfd20d3e02
+class ComposerStaticInit13c186812fd0be42f7e966bb74c39187
 {
     public static $prefixLengthsPsr4 = array (
-        'A' =>
+        'A' => 
         array (
             'Airwallex\\PayappsPlugin\\CommonLibrary\\' => 38,
             'Airwallex\\' => 10,
@@ -15,18 +15,23 @@ class ComposerStaticInit347dc9b0d2032dba635a49cfd20d3e02
     );
 
     public static $prefixDirsPsr4 = array (
-        'Airwallex\\PayappsPlugin\\CommonLibrary\\' =>
+        'Airwallex\\PayappsPlugin\\CommonLibrary\\' => 
         array (
             0 => __DIR__ . '/../..' . '/payapps-plugin-php-common-lib',
             1 => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib',
         ),
-        'Airwallex\\' =>
+        'Airwallex\\' => 
         array (
             0 => __DIR__ . '/../..' . '/includes',
         ),
     );
 
     public static $classMap = array (
+        'Airwallex\\Account\\AccountRepository' => __DIR__ . '/../..' . '/includes/Account/AccountRepository.php',
+        'Airwallex\\Account\\AccountRouter' => __DIR__ . '/../..' . '/includes/Account/AccountRouter.php',
+        'Airwallex\\Account\\ClientFactory' => __DIR__ . '/../..' . '/includes/Account/ClientFactory.php',
+        'Airwallex\\Account\\ConnectedAccount' => __DIR__ . '/../..' . '/includes/Account/ConnectedAccount.php',
+        'Airwallex\\Account\\RoutingRules' => __DIR__ . '/../..' . '/includes/Account/RoutingRules.php',
         'Airwallex\\Client\\AbstractClient' => __DIR__ . '/../..' . '/includes/Client/AbstractClient.php',
         'Airwallex\\Client\\AdminClient' => __DIR__ . '/../..' . '/includes/Client/AdminClient.php',
         'Airwallex\\Client\\CardClient' => __DIR__ . '/../..' . '/includes/Client/CardClient.php',
@@ -35,6 +40,7 @@ class ComposerStaticInit347dc9b0d2032dba635a49cfd20d3e02
         'Airwallex\\Constants\\ExpressCheckoutStates' => __DIR__ . '/../..' . '/includes/Constants/ExpressCheckoutStates.php',
         'Airwallex\\Constants\\HongKongStates' => __DIR__ . '/../..' . '/includes/Constants/HongKongStates.php',
         'Airwallex\\Controllers\\AirwallexController' => __DIR__ . '/../..' . '/includes/Controllers/AirwallexController.php',
+        'Airwallex\\Controllers\\CheckoutFunnelController' => __DIR__ . '/../..' . '/includes/Controllers/CheckoutFunnelController.php',
         'Airwallex\\Controllers\\ConnectionFlowController' => __DIR__ . '/../..' . '/includes/Controllers/ConnectionFlowController.php',
         'Airwallex\\Controllers\\ControllerFactory' => __DIR__ . '/../..' . '/includes/Controllers/ControllerFactory.php',
         'Airwallex\\Controllers\\GatewaySettingsController' => __DIR__ . '/../..' . '/includes/Controllers/GatewaySettingsController.php',
@@ -67,8 +73,11 @@ class ComposerStaticInit347dc9b0d2032dba635a49cfd20d3e02
         'Airwallex\\Gateways\\POS' => __DIR__ . '/../..' . '/includes/Gateways/POS.php',
         'Airwallex\\Gateways\\Settings\\APISettings' => __DIR__ . '/../..' . '/includes/Gateways/Settings/APISettings.php',
         'Airwallex\\Gateways\\Settings\\AbstractAirwallexSettings' => __DIR__ . '/../..' . '/includes/Gateways/Settings/AbstractAirwallexSettings.php',
+        'Airwallex\\Gateways\\Settings\\AccountsRoutingView' => __DIR__ . '/../..' . '/includes/Gateways/Settings/AccountsRoutingView.php',
+        'Airwallex\\Gateways\\Settings\\AccountsSettings' => __DIR__ . '/../..' . '/includes/Gateways/Settings/AccountsSettings.php',
         'Airwallex\\Gateways\\Settings\\AdminSettings' => __DIR__ . '/../..' . '/includes/Gateways/Settings/AdminSettings.php',
         'Airwallex\\Gateways\\Settings\\AirwallexSettingsTrait' => __DIR__ . '/../..' . '/includes/Gateways/Settings/AirwallexSettingsTrait.php',
+        'Airwallex\\Gateways\\Settings\\RoutingSettings' => __DIR__ . '/../..' . '/includes/Gateways/Settings/RoutingSettings.php',
         'Airwallex\\Gateways\\WeChat' => __DIR__ . '/../..' . '/includes/Gateways/WeChat.php',
         'Airwallex\\Main' => __DIR__ . '/../..' . '/includes/Main.php',
         'Airwallex\\PayappsPlugin\\CommonLibrary\\Cache\\CacheInterface' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/Cache/CacheInterface.php',
@@ -108,6 +117,8 @@ class ComposerStaticInit347dc9b0d2032dba635a49cfd20d3e02
         'Airwallex\\PayappsPlugin\\CommonLibrary\\Gateway\\AWXClientAPI\\PaymentMethod\\Create' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/Gateway/AWXClientAPI/PaymentMethod/Create.php',
         'Airwallex\\PayappsPlugin\\CommonLibrary\\Gateway\\AWXClientAPI\\PaymentMethod\\Get' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/Gateway/AWXClientAPI/PaymentMethod/Get.php',
         'Airwallex\\PayappsPlugin\\CommonLibrary\\Gateway\\AWXClientAPI\\Refund\\Create' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/Gateway/AWXClientAPI/Refund/Create.php',
+        'Airwallex\\PayappsPlugin\\CommonLibrary\\Gateway\\AWXClientAPI\\Refund\\GetList' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/Gateway/AWXClientAPI/Refund/GetList.php',
+        'Airwallex\\PayappsPlugin\\CommonLibrary\\Gateway\\AWXClientAPI\\Refund\\Retrieve' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/Gateway/AWXClientAPI/Refund/Retrieve.php',
         'Airwallex\\PayappsPlugin\\CommonLibrary\\Gateway\\AWXClientAPI\\Terminal\\GetList' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/Gateway/AWXClientAPI/Terminal/GetList.php',
         'Airwallex\\PayappsPlugin\\CommonLibrary\\Gateway\\AWXClientAPI\\Terminal\\ProcessPaymentIntent' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/Gateway/AWXClientAPI/Terminal/ProcessPaymentIntent.php',
         'Airwallex\\PayappsPlugin\\CommonLibrary\\Gateway\\AWXClientAPI\\Terminal\\Retrieve' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/Gateway/AWXClientAPI/Terminal/Retrieve.php',
@@ -123,6 +134,7 @@ class ComposerStaticInit347dc9b0d2032dba635a49cfd20d3e02
         'Airwallex\\PayappsPlugin\\CommonLibrary\\Gateway\\PluginService\\Log' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/Gateway/PluginService/Log.php',
         'Airwallex\\PayappsPlugin\\CommonLibrary\\Gateway\\PluginService\\Quote' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/Gateway/PluginService/Quote.php',
         'Airwallex\\PayappsPlugin\\CommonLibrary\\Logger\\FileLogger' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/Logger/FileLogger.php',
+        'Airwallex\\PayappsPlugin\\CommonLibrary\\Logger\\Redactor' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/Logger/Redactor.php',
         'Airwallex\\PayappsPlugin\\CommonLibrary\\Struct\\AbstractBase' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/Struct/AbstractBase.php',
         'Airwallex\\PayappsPlugin\\CommonLibrary\\Struct\\AccessToken' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/Struct/AccessToken.php',
         'Airwallex\\PayappsPlugin\\CommonLibrary\\Struct\\Account' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/Struct/Account.php',
@@ -153,44 +165,9 @@ class ComposerStaticInit347dc9b0d2032dba635a49cfd20d3e02
         'Airwallex\\PayappsPlugin\\CommonLibrary\\Util\\PaymentMethodSchemeHelper' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/Util/PaymentMethodSchemeHelper.php',
         'Airwallex\\PayappsPlugin\\CommonLibrary\\Util\\StringHelper' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/Util/StringHelper.php',
         'Airwallex\\PayappsPlugin\\CommonLibrary\\Util\\UrlHelper' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/Util/UrlHelper.php',
-        'Airwallex\\PayappsPlugin\\CommonLibrary\\tests\\Cache\\CacheTraitTest' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/tests/Cache/CacheTraitTest.php',
-        'Airwallex\\PayappsPlugin\\CommonLibrary\\tests\\Configuration\\LocaleTest' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/tests/Configuration/LocaleTest.php',
-        'Airwallex\\PayappsPlugin\\CommonLibrary\\tests\\Configuration\\WebhookTest' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/tests/Configuration/WebhookTest.php',
-        'Airwallex\\PayappsPlugin\\CommonLibrary\\tests\\Gateway\\AWXClientAPI\\AbstractApiTest' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/tests/Gateway/AWXClientAPI/AbstractApiTest.php',
-        'Airwallex\\PayappsPlugin\\CommonLibrary\\tests\\Gateway\\AWXClientAPI\\Config\\ApplePay\\Domain\\ApplePayDomainsTest' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/tests/Gateway/AWXClientAPI/Config/ApplePay/Domain/ApplePayDomainsTest.php',
-        'Airwallex\\PayappsPlugin\\CommonLibrary\\tests\\Gateway\\AWXClientAPI\\Customer\\CustomerTest' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/tests/Gateway/AWXClientAPI/Customer/CustomerTest.php',
-        'Airwallex\\PayappsPlugin\\CommonLibrary\\tests\\Gateway\\AWXClientAPI\\GatewayCoverageTest' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/tests/Gateway/AWXClientAPI/GatewayCoverageTest.php',
-        'Airwallex\\PayappsPlugin\\CommonLibrary\\tests\\Gateway\\AWXClientAPI\\PaymentConsent\\PaymentConsentTest' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/tests/Gateway/AWXClientAPI/PaymentConsent/PaymentConsentTest.php',
-        'Airwallex\\PayappsPlugin\\CommonLibrary\\tests\\Gateway\\AWXClientAPI\\PaymentIntent\\CancelTest' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/tests/Gateway/AWXClientAPI/PaymentIntent/CancelTest.php',
-        'Airwallex\\PayappsPlugin\\CommonLibrary\\tests\\Gateway\\AWXClientAPI\\PaymentIntent\\CreateDeviceDataTest' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/tests/Gateway/AWXClientAPI/PaymentIntent/CreateDeviceDataTest.php',
-        'Airwallex\\PayappsPlugin\\CommonLibrary\\tests\\Gateway\\AWXClientAPI\\PaymentIntent\\PaymentIntentCreateGatewayTest' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/tests/Gateway/AWXClientAPI/PaymentIntent/PaymentIntentCreateGatewayTest.php',
-        'Airwallex\\PayappsPlugin\\CommonLibrary\\tests\\Gateway\\AWXClientAPI\\PaymentIntent\\PaymentIntentTest' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/tests/Gateway/AWXClientAPI/PaymentIntent/PaymentIntentTest.php',
-        'Airwallex\\PayappsPlugin\\CommonLibrary\\tests\\Gateway\\AWXClientAPI\\Webhook\\LifecycleTest' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/tests/Gateway/AWXClientAPI/Webhook/LifecycleTest.php',
-        'Airwallex\\PayappsPlugin\\CommonLibrary\\tests\\Gateway\\AWXClientAPI\\Webhook\\WebhookTest' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/tests/Gateway/AWXClientAPI/Webhook/WebhookTest.php',
-        'Airwallex\\PayappsPlugin\\CommonLibrary\\tests\\Gateway\\PluginService\\AccountTest' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/tests/Gateway/PluginService/AccountTest.php',
-        'Airwallex\\PayappsPlugin\\CommonLibrary\\tests\\Gateway\\PluginService\\ConnectionFinalizeTest' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/tests/Gateway/PluginService/ConnectionFinalizeTest.php',
-        'Airwallex\\PayappsPlugin\\CommonLibrary\\tests\\Gateway\\PluginService\\ConversionQuoteRetrieveTest' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/tests/Gateway/PluginService/ConversionQuoteRetrieveTest.php',
-        'Airwallex\\PayappsPlugin\\CommonLibrary\\tests\\Gateway\\PluginService\\ConversionQuoteTest' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/tests/Gateway/PluginService/ConversionQuoteTest.php',
-        'Airwallex\\PayappsPlugin\\CommonLibrary\\tests\\Gateway\\PluginService\\LogTest' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/tests/Gateway/PluginService/LogTest.php',
-        'Airwallex\\PayappsPlugin\\CommonLibrary\\tests\\Gateway\\PluginService\\QuoteTest' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/tests/Gateway/PluginService/QuoteTest.php',
-        'Airwallex\\PayappsPlugin\\CommonLibrary\\tests\\Struct\\ConversionQuoteTest' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/tests/Struct/ConversionQuoteTest.php',
-        'Airwallex\\PayappsPlugin\\CommonLibrary\\tests\\Struct\\StructCoverageTest' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/tests/Struct/StructCoverageTest.php',
-        'Airwallex\\PayappsPlugin\\CommonLibrary\\tests\\Struct\\StructModelsTest' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/tests/Struct/StructModelsTest.php',
-        'Airwallex\\PayappsPlugin\\CommonLibrary\\tests\\Support\\ApiReflectionTestTrait' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/tests/Support/ApiReflectionTestTrait.php',
-        'Airwallex\\PayappsPlugin\\CommonLibrary\\tests\\Support\\WpHttpStub' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/tests/Support/WpHttpStub.php',
-        'Airwallex\\PayappsPlugin\\CommonLibrary\\tests\\UseCase\\Config\\CurrencySwitcherAvailableCurrenciesTest' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/tests/UseCase/Config/CurrencySwitcherAvailableCurrenciesTest.php',
-        'Airwallex\\PayappsPlugin\\CommonLibrary\\tests\\UseCase\\ConversionQuoteTest' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/tests/UseCase/ConversionQuoteTest.php',
-        'Airwallex\\PayappsPlugin\\CommonLibrary\\tests\\UseCase\\CurrencySwitcherTest' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/tests/UseCase/CurrencySwitcherTest.php',
-        'Airwallex\\PayappsPlugin\\CommonLibrary\\tests\\UseCase\\PaymentConsent\\AllTest' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/tests/UseCase/PaymentConsent/AllTest.php',
-        'Airwallex\\PayappsPlugin\\CommonLibrary\\tests\\UseCase\\PaymentIntent\\ConfirmAfterpayTest' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/tests/UseCase/PaymentIntent/ConfirmAfterpayTest.php',
-        'Airwallex\\PayappsPlugin\\CommonLibrary\\tests\\UseCase\\PaymentMethodType\\GetListTest' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/tests/UseCase/PaymentMethodType/GetListTest.php',
-        'Airwallex\\PayappsPlugin\\CommonLibrary\\tests\\UseCase\\Webhook\\AllTest' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/tests/UseCase/Webhook/AllTest.php',
-        'Airwallex\\PayappsPlugin\\CommonLibrary\\tests\\Util\\AmountHelperTest' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/tests/Util/AmountHelperTest.php',
-        'Airwallex\\PayappsPlugin\\CommonLibrary\\tests\\Util\\PaymentMethodSchemeHelperTest' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/tests/Util/PaymentMethodSchemeHelperTest.php',
-        'Airwallex\\PayappsPlugin\\CommonLibrary\\tests\\Util\\StringHelperTest' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/tests/Util/StringHelperTest.php',
-        'Airwallex\\PayappsPlugin\\CommonLibrary\\tests\\Util\\UrlHelperTest' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/tests/Util/UrlHelperTest.php',
-        'Airwallex\\PayappsPlugin\\CommonLibrary\\tests\\mock\\Cache' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/tests/mock/Cache.php',
         'Airwallex\\Services\\CacheService' => __DIR__ . '/../..' . '/includes/Services/CacheService.php',
+        'Airwallex\\Services\\CheckoutFunnelEvent' => __DIR__ . '/../..' . '/includes/Services/CheckoutFunnelEvent.php',
+        'Airwallex\\Services\\CheckoutFunnelLog' => __DIR__ . '/../..' . '/includes/Services/CheckoutFunnelLog.php',
         'Airwallex\\Services\\LogService' => __DIR__ . '/../..' . '/includes/Services/LogService.php',
         'Airwallex\\Services\\OrderService' => __DIR__ . '/../..' . '/includes/Services/OrderService.php',
         'Airwallex\\Services\\ServiceFactory' => __DIR__ . '/../..' . '/includes/Services/ServiceFactory.php',
@@ -206,9 +183,9 @@ class ComposerStaticInit347dc9b0d2032dba635a49cfd20d3e02
     public static function getInitializer(ClassLoader $loader)
     {
         return \Closure::bind(function () use ($loader) {
-            $loader->prefixLengthsPsr4 = ComposerStaticInit347dc9b0d2032dba635a49cfd20d3e02::$prefixLengthsPsr4;
-            $loader->prefixDirsPsr4 = ComposerStaticInit347dc9b0d2032dba635a49cfd20d3e02::$prefixDirsPsr4;
-            $loader->classMap = ComposerStaticInit347dc9b0d2032dba635a49cfd20d3e02::$classMap;
+            $loader->prefixLengthsPsr4 = ComposerStaticInit13c186812fd0be42f7e966bb74c39187::$prefixLengthsPsr4;
+            $loader->prefixDirsPsr4 = ComposerStaticInit13c186812fd0be42f7e966bb74c39187::$prefixDirsPsr4;
+            $loader->classMap = ComposerStaticInit13c186812fd0be42f7e966bb74c39187::$classMap;
 
         }, null, ClassLoader::class);
     }

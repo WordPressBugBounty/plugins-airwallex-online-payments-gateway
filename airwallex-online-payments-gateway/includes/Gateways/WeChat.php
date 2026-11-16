@@ -2,7 +2,9 @@
 
 namespace Airwallex\Gateways;
 
+use Airwallex\Account\ClientFactory;
 use Airwallex\Client\CardClient;
+use Airwallex\Services\CheckoutFunnelLog;
 use Airwallex\Services\LogService;
 use Airwallex\Gateways\Settings\AirwallexSettingsTrait;
 use Airwallex\Services\OrderService;
@@ -102,6 +104,7 @@ class WeChat extends WC_Payment_Gateway {
 		$order = $this->getOrderFromRequest('Main::getApmRedirectData');
 		$orderId = $order->get_id();
 		$paymentIntentId = $order->get_meta(OrderService::META_KEY_INTENT_ID);
+		ClientFactory::forOrder( $order );
 		/** @var StructPaymentIntent $paymentIntent */
 		$paymentIntent = (new RetrievePaymentIntent())->setPaymentIntentId($paymentIntentId)->send();
 		$paymentIntentClientSecret = $paymentIntent->getClientSecret();
@@ -118,6 +121,7 @@ class WeChat extends WC_Payment_Gateway {
 			'containerId' => 'airwallex-wechat',
 			'orderId' => $orderId,
 			'paymentIntentId' => $paymentIntentId,
+			'sessionId' => CheckoutFunnelLog::sessionIdFromOrder( $order ),
 		];
 
 		wp_send_json([
@@ -137,7 +141,7 @@ class WeChat extends WC_Payment_Gateway {
 			$this->recordAirwallexGatewayOnOrder( $order );
 
 			$this->logService->debug( __METHOD__ . ' - before create intent', array( 'orderId' => $order_id ) );
-			$paymentIntent             = CardClient::getInstance()->createPaymentIntent( $order->get_total(), $order->get_id(), $this->is_submit_order_details(), null, static::PAYMENT_METHOD_TYPE_NAME );
+			$paymentIntent             = ClientFactory::forCheckout( $order )->createPaymentIntent( $order->get_total(), $order->get_id(), $this->is_submit_order_details(), null, static::PAYMENT_METHOD_TYPE_NAME );
 			/** @var StructPaymentIntent $paymentIntent */
 			if ( $paymentIntent->isAuthorized() || $paymentIntent->isCaptured() ) {
 				return [
@@ -192,6 +196,7 @@ class WeChat extends WC_Payment_Gateway {
 			$orderId = $order->get_id();
 
 			$paymentIntentId = $order->get_meta(OrderService::META_KEY_INTENT_ID);
+			ClientFactory::forOrder( $order );
 			/** @var StructPaymentIntent $paymentIntent */
 			$paymentIntent = (new RetrievePaymentIntent())->setPaymentIntentId($paymentIntentId)->send();
 			$paymentIntentClientSecret = $paymentIntent->getClientSecret();
