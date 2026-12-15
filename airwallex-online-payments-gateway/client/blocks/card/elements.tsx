@@ -59,6 +59,7 @@ interface PaymentDetails {
 	paymentMethodId?: string;
 	createConsent?: boolean;
 	currency?: string;
+	redirect?: string;
 }
 
 /**
@@ -275,7 +276,7 @@ export const InlineCard                             = ({
 
 	useEffect(() => {
 		const options: InitOptions = {
-			env: settings.environment as InitOptions['env'],
+			env: (settings.environment === 'sandbox' ? 'demo' : settings.environment) as InitOptions['env'],
 			origin: window.location.origin,
 			locale: settings.locale as InitOptions['locale'],
 		};
@@ -419,6 +420,10 @@ export const InlineCard                             = ({
 		const onSuccess = async ({ processingResponse }: ProcessingResponseArg) => {
 			setIsSubmitting(true);
 			const paymentDetails: PaymentDetails = processingResponse?.paymentDetails ?? {};
+			if (!paymentDetails.paymentIntent && paymentDetails.redirect) {
+				location.href = paymentDetails.redirect;
+				return true;
+			}
 
 			const response = await confirmPayment({
 				settings,
@@ -526,12 +531,14 @@ export const AirwallexSaveCard = (props: AirwallexSaveCardProps) => {
 		scrollToFieldError('airwallex-cvc-error');
 	};
 
+	const isSkipCvc = Boolean(settings.is_skip_cvc_enabled || window.awxEmbeddedCardData?.isSkipCVCEnabled);
+
 	const savedCardCvcError = (): string => {
 		const tokenData = settings.tokens?.[token as string];
-		if (awxEmbeddedCardData.isSkipCVCEnabled || cvcCompletedRef.current || tokenData?.is_hide_cvc_element) {
+		if (isSkipCvc || cvcCompletedRef.current || tokenData?.is_hide_cvc_element) {
 			return '';
 		}
-		return awxEmbeddedCardData.CVCIsNotCompletedMessage;
+		return window.awxEmbeddedCardData?.CVCIsNotCompletedMessage || __('CVC is not completed.', 'airwallex-online-payments-gateway');
 	};
 
 	useEffect(() => {
@@ -540,18 +547,18 @@ export const AirwallexSaveCard = (props: AirwallexSaveCardProps) => {
 		const hideCvc = !!tokenData?.is_hide_cvc_element;
 		setIsHideCvcElement(hideCvc);
 		setCvcLength(['amex', 'american express'].includes((tokenData?.type ?? '').toLowerCase()) ? 4 : 3);
-		if (hideCvc || awxEmbeddedCardData?.isSkipCVCEnabled) {
+		if (hideCvc || isSkipCvc) {
 			newSession('card');
 		} else {
 			trackRendered('card');
 		}
 		trackMethodSelected('card');
-	}, [token, settings]);
+	}, [token, settings, isSkipCvc]);
 
 	useEffect(() => {
 		let cvcElement: CvcElementLike | null = null;
 		const options: InitOptions = {
-			env: settings.environment as InitOptions['env'],
+			env: (settings.environment === 'sandbox' ? 'demo' : settings.environment) as InitOptions['env'],
 			locale: settings.locale as InitOptions['locale'],
 			origin: window.location.origin,
 		};
@@ -654,6 +661,10 @@ export const AirwallexSaveCard = (props: AirwallexSaveCardProps) => {
 				};
 			}
 			const paymentDetails: PaymentDetails = processingResponse?.paymentDetails ?? {};
+			if (!paymentDetails.paymentIntent && paymentDetails.redirect) {
+				location.href = paymentDetails.redirect;
+				return true;
+			}
 			const response = await confirmPayment({
 				settings,
 				paymentDetails,

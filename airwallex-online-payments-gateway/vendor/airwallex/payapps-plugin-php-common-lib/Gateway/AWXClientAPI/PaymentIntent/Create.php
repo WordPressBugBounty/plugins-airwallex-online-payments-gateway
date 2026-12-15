@@ -7,6 +7,7 @@ use Airwallex\PayappsPlugin\CommonLibrary\Gateway\AWXClientAPI\DataSanitizationT
 use Airwallex\PayappsPlugin\CommonLibrary\Struct\PaymentIntent;
 use Airwallex\PayappsPlugin\CommonLibrary\Util\AmountHelper;
 use Airwallex\PayappsPlugin\CommonLibrary\Util\StringHelper;
+use Airwallex\PayappsPlugin\CommonLibrary\Util\UrlHelper;
 
 class Create extends AbstractApi
 {
@@ -129,12 +130,12 @@ class Create extends AbstractApi
             ],
         ];
 
-        $userAgent = trim((string)($_SERVER['HTTP_USER_AGENT'] ?? ''));
+        $userAgent = $this->sanitizeHeaderValue((string)($_SERVER['HTTP_USER_AGENT'] ?? ''), 512);
         if ($userAgent !== '') {
             $deviceData['browser']['user_agent'] = $userAgent;
         }
 
-        $acceptHeader = trim((string)($_SERVER['HTTP_ACCEPT'] ?? ''));
+        $acceptHeader = $this->sanitizeHeaderValue((string)($_SERVER['HTTP_ACCEPT'] ?? ''), 512);
         if ($acceptHeader !== '') {
             $deviceData['accept_header'] = $acceptHeader;
         }
@@ -169,30 +170,7 @@ class Create extends AbstractApi
     private function getClientIpAddress(): string
     {
         $remoteAddr = trim((string)($_SERVER['REMOTE_ADDR'] ?? ''));
-        return $this->isPublicIp($remoteAddr) ? $remoteAddr : '';
-    }
-
-    /**
-     * @param string $ip
-     *
-     * @return bool
-     */
-    private function isPublicIp(string $ip): bool
-    {
-        $packed = @inet_pton($ip);
-        if ($packed === false) {
-            return false;
-        }
-        if (strlen($packed) === 16 && substr($packed, 0, 12) === str_repeat("\0", 10) . "\xff\xff") {
-            $packed = substr($packed, 12);
-        }
-
-        // Older PHP versions miss reserved IPv6 addresses unless their spelling is canonical.
-        return filter_var(
-            inet_ntop($packed),
-            FILTER_VALIDATE_IP,
-            FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE
-        ) !== false;
+        return UrlHelper::isPublicIp($remoteAddr) ? $remoteAddr : '';
     }
 
     /**
@@ -211,7 +189,15 @@ class Create extends AbstractApi
         // Drop any quality value, e.g. "en-US;q=0.9".
         $preferredLanguage = trim(explode(';', $preferredLanguage)[0]);
 
-        return $preferredLanguage;
+        return $this->sanitizeHeaderValue($preferredLanguage, 32);
+    }
+
+    private function sanitizeHeaderValue(string $value, int $maxLength): string
+    {
+        if (preg_match('//u', $value) !== 1) {
+            $value = (string) preg_replace('/[^\x20-\x7E]/', '', $value);
+        }
+        return StringHelper::sanitize((string) preg_replace('/[\x00-\x1F\x7F]+/', '', $value), $maxLength);
     }
 
     /**
@@ -266,107 +252,6 @@ class Create extends AbstractApi
     }
 
     /**
-     * Sanitize order data to ensure it meets API requirements
-     *
-     * @param array $order
-     * @return array
-     */
-    private function sanitizeOrderData(array $order): array
-    {
-        // Sanitize products
-        if (isset($order['products']) && is_array($order['products'])) {
-            $order['products'] = array_map(function ($product) {
-                return $this->sanitizeProductData($product);
-            }, $order['products']);
-        }
-
-        // Sanitize shipping
-        if (isset($order['shipping']) && is_array($order['shipping'])) {
-            $order['shipping'] = $this->sanitizeShippingData($order['shipping']);
-        }
-
-        return $order;
-    }
-
-    /**
-     * Sanitize product data
-     *
-     * @param array $product
-     * @return array
-     */
-    private function sanitizeProductData(array $product): array
-    {
-        $sanitized = [];
-
-        if (isset($product['code'])) {
-            $sanitized['code'] = StringHelper::sanitize($product['code'], 128);
-        }
-
-        if (isset($product['name'])) {
-            $sanitized['name'] = StringHelper::sanitize($product['name'], 255);
-        }
-
-        if (isset($product['desc'])) {
-            $sanitized['desc'] = StringHelper::sanitize($product['desc'], 500);
-        }
-
-        if (isset($product['sku'])) {
-            $sanitized['sku'] = StringHelper::sanitize($product['sku'], 128);
-        }
-
-        if (isset($product['url'])) {
-            $sanitized['url'] = StringHelper::sanitize($product['url'], 2048);
-        }
-
-        if (isset($product['unit_price'])) {
-            $sanitized['unit_price'] = $product['unit_price'];
-        }
-
-        if (isset($product['quantity'])) {
-            $sanitized['quantity'] = (int)$product['quantity'];
-        }
-
-        return $sanitized;
-    }
-
-    /**
-     * Sanitize shipping data
-     *
-     * @param array $shipping
-     * @return array
-     */
-    private function sanitizeShippingData(array $shipping): array
-    {
-        $sanitized = [];
-
-        if (isset($shipping['first_name'])) {
-            $sanitized['first_name'] = StringHelper::sanitize($shipping['first_name'], 128);
-        }
-
-        if (isset($shipping['last_name'])) {
-            $sanitized['last_name'] = StringHelper::sanitize($shipping['last_name'], 128);
-        }
-
-        if (isset($shipping['phone_number'])) {
-            $sanitized['phone_number'] = StringHelper::sanitize($shipping['phone_number'], 50, false);
-        }
-
-        if (isset($shipping['shipping_method'])) {
-            $sanitized['shipping_method'] = StringHelper::sanitize($shipping['shipping_method'], 128);
-        }
-
-        if (isset($shipping['fee_amount'])) {
-            $sanitized['fee_amount'] = $shipping['fee_amount'];
-        }
-
-        if (isset($shipping['address']) && is_array($shipping['address'])) {
-            $sanitized['address'] = $this->sanitizeAddressData($shipping['address']);
-        }
-
-        return $sanitized;
-    }
-
-    /**
      * @param array $paymentMethod
      *
      * @return Create
@@ -412,45 +297,18 @@ class Create extends AbstractApi
      */
     protected function initializePostParams()
     {
+        $amount = $this->amount;
         // Format amount according to currency decimal places
-        if ($this->amount && $this->currency) {
+        if ($this->amount !== null && $this->currency) {
             $amount = AmountHelper::formatAmount($this->amount, (string)$this->currency);
             $this->setParam('amount', $amount);
         }
 
-        if ($this->amount && $this->currency && $this->order) {
-            $orderItemTotal = 0;
-
-            if (!empty($this->order['products'])) {
-                foreach ($this->order['products'] as $product) {
-                    $unitPrice = $product['unit_price'] ?? 0;
-                    $quantity = $product['quantity'] ?? 1;
-                    $orderItemTotal += $unitPrice * $quantity;
-                }
-            }
-
-            if (isset($this->order['shipping']) && isset($this->order['shipping']['fee_amount'])) {
-                $orderItemTotal += $this->order['shipping']['fee_amount'] ?? 0;
-            }
-
-            // Amounts have at most four decimal places; ignore floating-point residue.
-            $shortfall = round($amount - $orderItemTotal, 4);
-            if ($shortfall > 0) {
-                $diff = AmountHelper::formatAmount($shortfall, $this->currency);
-                if ($diff < $shortfall) {
-                    $decimalPlaces = PaymentIntent::CURRENCY_TO_DECIMAL[strtoupper($this->currency)] ?? 2;
-                    $diff = AmountHelper::formatAmount($diff + pow(10, -$decimalPlaces), $this->currency);
-                }
-                $this->order['products'][] = [
-                    'name'       => 'Other Fees',
-                    'desc'       => '',
-                    'quantity'   => 1,
-                    'sku'        => '',
-                    'unit_price' => $diff,
-                ];
-            }
-
-            $this->setParam('order', $this->order);
+        if ($this->order !== null) {
+            $order = ($amount !== null && $this->currency)
+                ? $this->appendOtherFeesIfShortfall($this->order, $amount, (string)$this->currency)
+                : $this->order;
+            $this->setParam('order', $order);
         }
 
         $this->setParam('device_data', $this->buildDeviceData());

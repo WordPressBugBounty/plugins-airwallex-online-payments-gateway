@@ -13,21 +13,21 @@ class ConnectedAccount {
 	const CONNECTION_TYPE_FLOW    = 'connection_flow';
 	const CONNECTION_TYPE_API_KEY = 'api_key';
 
-	private $accountId;
+	private string $accountId;
 
-	private $accountName;
+	private string $accountName;
 
-	private $clientId;
+	private string $clientId;
 
-	private $apiKey;
+	private string $apiKey;
 
-	private $webhookSecret;
+	private string $webhookSecret;
 
-	private $connectionType;
+	private string $connectionType;
 
-	private $enabled;
+	private bool $enabled;
 
-	private $migratedFromV1;
+	private bool $migratedFromV1;
 
 	public function __construct( array $data ) {
 		$this->accountId      = isset( $data['account_id'] ) ? (string) $data['account_id'] : '';
@@ -40,7 +40,7 @@ class ConnectedAccount {
 		$this->migratedFromV1 = isset( $data['migrated_from_v1'] ) ? (bool) $data['migrated_from_v1'] : false;
 	}
 
-	public static function fromLegacyOptions( $env = '' ) {
+	public static function fromLegacyOptions( string $env = '' ): self {
 		$connectionType = self::CONNECTION_TYPE_API_KEY;
 		if ( Util::isConnectedViaConnectionFlow( $env ) ) {
 			$connectionType = self::CONNECTION_TYPE_FLOW;
@@ -60,43 +60,43 @@ class ConnectedAccount {
 		);
 	}
 
-	public function getAccountId() {
+	public function getAccountId(): string {
 		return $this->accountId;
 	}
 
-	public function getAccountName() {
+	public function getAccountName(): string {
 		return $this->accountName;
 	}
 
-	public function getClientId() {
+	public function getClientId(): string {
 		return $this->clientId;
 	}
 
-	public function getApiKey() {
+	public function getApiKey(): string {
 		return $this->apiKey;
 	}
 
-	public function getWebhookSecret() {
+	public function getWebhookSecret(): string {
 		return $this->webhookSecret;
 	}
 
-	public function getConnectionType() {
+	public function getConnectionType(): string {
 		return $this->connectionType;
 	}
 
-	public function isEnabled() {
+	public function isEnabled(): bool {
 		return $this->enabled;
 	}
 
-	public function isMigratedFromV1() {
+	public function isMigratedFromV1(): bool {
 		return $this->migratedFromV1;
 	}
 
-	public function hasCredentials() {
+	public function hasCredentials(): bool {
 		return '' !== $this->clientId && '' !== $this->apiKey;
 	}
 
-	public function toArray() {
+	public function toArray(): array {
 		return array(
 			'account_name'     => $this->accountName,
 			'client_id'        => $this->clientId,

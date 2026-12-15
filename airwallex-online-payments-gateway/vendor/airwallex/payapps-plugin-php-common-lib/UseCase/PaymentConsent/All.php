@@ -50,12 +50,16 @@ class All
         $all = [];
         $maxPage = 100;
         do {
-            $getList = $this->createGetList()
-                ->setCustomerId($this->customerId)
-                ->setNextTriggeredBy($this->triggeredBy)
+            $request = $this->createGetList()
                 ->setPage($page)
-                ->setStatus(PaymentConsent::STATUS_VERIFIED)
-                ->send();
+                ->setStatus(PaymentConsent::STATUS_VERIFIED);
+            if ($this->customerId !== null) {
+                $request->setCustomerId($this->customerId);
+            }
+            if ($this->triggeredBy !== null) {
+                $request->setNextTriggeredBy($this->triggeredBy);
+            }
+            $getList = $request->send();
             /** @var PaymentConsent $paymentConsent */
             foreach ($getList->getItems() as $paymentConsent) {
                 $all[] = $paymentConsent;

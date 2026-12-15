@@ -48,16 +48,18 @@ if ( class_exists( 'WFOCU_Gateway' ) ) {
         const GATEWAY_ID = 'airwallex_card';
 
         const AIRWALLEX_UPSELL_ATTEMPTS_META_KEY = '_airwallex_upsell_attempts';
-        private $lockedOrderId = null;
-        private $fulfillingOrderId = null;
-        protected static $instance = null;
+        private ?string $lockedOrderId = null;
+        private ?string $fulfillingOrderId = null;
+        protected static ?self $instance = null;
 
         public $key = 'airwallex_card';
         public $method_description = '';
         public $description = '';
+        public $title = '';
         public $id = self::GATEWAY_ID;
         public $supports = [ 'no-gateway-upsells' ];
         public $refund_supported = true;
+        public ?LogService $logService = null;
 
         public function __construct() {
             parent::__construct();
@@ -101,8 +103,12 @@ if ( class_exists( 'WFOCU_Gateway' ) ) {
                     $subscription->save_meta_data();
                 }
             } catch (Exception $e) {
-                LogService::getInstance()->error( __METHOD__, $e->getMessage() );
-                RemoteLog::error('FunnelKit Upsell create intent failed: ' . $e->getMessage());
+                LogService::getInstance()->error(
+                    'FunnelKit upsell subscription intent setup failed.',
+                    LogService::exceptionMetadata( $e, array( 'order_id' => $order->get_id() ) ),
+                    '',
+                    RemoteLog::ON_PAYMENT_CREATION_ERROR
+                );
                 $this->handle_api_error(
                     __( "We couldn't link your saved payment method to this subscription. Please contact us if you don't see your subscription updated.", 'airwallex-online-payments-gateway' ),
                     $e->getMessage(),
@@ -362,7 +368,18 @@ if ( class_exists( 'WFOCU_Gateway' ) ) {
                 if ( $this->upsellPaymentIntentIsConsumed( $order, $paymentIntentId ) ) {
                     return array( 'redirect_url' => $this->consumedUpsellRedirectUrl( $order, $paymentIntentId ) );
                 }
-                LogService::getInstance()->error( 'Upsell fulfillment failed for intent ' . $paymentIntentId . ': ' . $e->getMessage() );
+                LogService::getInstance()->error(
+                    'Upsell payment fulfillment failed.',
+                    LogService::exceptionMetadata(
+                        $e,
+                        array(
+                            'payment_intent_id' => $paymentIntentId,
+                            'order_id'          => $order->get_id(),
+                        )
+                    ),
+                    '',
+                    RemoteLog::ON_PAYMENT_CONFIRMATION_ERROR
+                );
                 return false;
             } finally {
                 $this->releaseUpsellAcceptLock( $order->get_id() );
@@ -406,7 +423,6 @@ if ( class_exists( 'WFOCU_Gateway' ) ) {
         }
 
         public function process_refund_offer( $order ) {
-            ClientFactory::forOrder( $order );
             $refundData = wc_clean( $_POST );  // phpcs:ignore WordPress.Security.NonceVerification.Missing
 
             $txnId        = $refundData['txn_id'] ?? '';
@@ -419,17 +435,35 @@ if ( class_exists( 'WFOCU_Gateway' ) ) {
             // refunded for any amount.
             if ( ! $this->upsellRefundIsForOrder( $order, $txnId, $amt ) ) {
                 LogService::getInstance()->error(
-                    'FunnelKit Upsell refund rejected: payment intent does not belong to this order or the amount exceeds what it charged.',
-                    array( 'orderId' => $order->get_id() )
+                    'FunnelKit upsell refund rejected due to order or amount mismatch.',
+                    array(
+                        'order_id'          => $order->get_id(),
+                        'payment_intent_id' => (string) $txnId,
+                        'error_code'        => RemoteLog::ERROR_CODE_AMOUNT_MISMATCH,
+                    ),
+                    '',
+                    RemoteLog::ON_REFUND_ERROR
                 );
                 return false;
             }
             try {
+                ClientFactory::forOrder( $order );
                 /** @var StructRefund $refund */
                 $refund = (new CreateRefund())->setPaymentIntentId($txnId)->setAmount($amt)->setReason($refundReason)->send();
                 return $refund && $refund->getId();
             } catch ( Exception $e ) {
-                LogService::getInstance()->error( 'FunnelKit Upsell refund failed: ' . $e->getMessage() );
+                LogService::getInstance()->error(
+                    'FunnelKit upsell refund failed.',
+                    LogService::exceptionMetadata(
+                        $e,
+                        array(
+                            'order_id'          => $order->get_id(),
+                            'payment_intent_id' => (string) $txnId,
+                        )
+                    ),
+                    '',
+                    RemoteLog::ON_REFUND_ERROR
+                );
                 return false;
             }
         }
@@ -503,6 +537,12 @@ if ( class_exists( 'WFOCU_Gateway' ) ) {
                 $this->reloadOrderMeta( $order );
                 $response = $this->processLockedClientPayment();
             } catch ( Exception $exception ) {
+                LogService::getInstance()->error(
+                    'FunnelKit upsell client payment verification failed.',
+                    LogService::exceptionMetadata( $exception, array( 'order_id' => $order->get_id() ) ),
+                    '',
+                    RemoteLog::ON_PAYMENT_CONFIRMATION_ERROR
+                );
                 $response = $this->upsellErrorResponse( $order, __( 'Unable to verify upsell payment. Please contact support before retrying.', 'airwallex-online-payments-gateway' ), $exception->getMessage(), false );
             } finally {
                 $this->lockedOrderId = null;
@@ -525,7 +565,7 @@ if ( class_exists( 'WFOCU_Gateway' ) ) {
             // phpcs:ignore WordPress.Security.NonceVerification.Missing
             $hasPaymentIntentId = array_key_exists( 'payment_intent_id', $_POST );
             // phpcs:ignore WordPress.Security.NonceVerification.Missing -- Same nonce as above. sanitize_text_field() rejects a non-string by returning ''.
-            $paymentIntentId = $hasPaymentIntentId ? sanitize_text_field( wp_unslash( $_POST['payment_intent_id'] ) ) : null;
+            $paymentIntentId = $hasPaymentIntentId && is_string( $_POST['payment_intent_id'] ) ? sanitize_text_field( wp_unslash( $_POST['payment_intent_id'] ) ) : ( $hasPaymentIntentId ? '' : null );
             if ( $hasPaymentIntentId && '' === $paymentIntentId ) {
                 return array( 'result' => 'error', 'data' => array( 'redirect_url' => '' ) );
             }
@@ -542,8 +582,18 @@ if ( class_exists( 'WFOCU_Gateway' ) ) {
                 try {
                     $paymentIntent = (new RetrievePaymentIntent())->setPaymentIntentId($paymentIntentId)->send();
                 } catch (Exception $e) {
-                    LogService::getInstance()->error( 'Failed to fetch intent: ' . $e->getMessage() );
-                    RemoteLog::error('Failed to fetch intent: ' . $e->getMessage());
+                    LogService::getInstance()->error(
+                        'Failed to retrieve upsell payment intent.',
+                        LogService::exceptionMetadata(
+                            $e,
+                            array(
+                                'payment_intent_id' => $paymentIntentId,
+                                'order_id'          => $parentOrder->get_id(),
+                            )
+                        ),
+                        '',
+                        RemoteLog::ON_API_REQUEST_ERROR
+                    );
                     return $this->upsellErrorResponse(
                         $parentOrder,
                         __( "We couldn't verify your payment details. Please try again.", 'airwallex-online-payments-gateway' ),
@@ -553,12 +603,20 @@ if ( class_exists( 'WFOCU_Gateway' ) ) {
                 }
 
                 // phpcs:ignore WordPress.Security.NonceVerification.Missing -- Nonce wfocu_front_charge is checked in process_client_payment() before this private method runs.
-                $is3dsCancelled = isset( $_POST['is_3ds_cancelled'] ) ? sanitize_text_field( wp_unslash( $_POST['is_3ds_cancelled'] ) ) : '';
+                $is3dsCancelled = isset( $_POST['is_3ds_cancelled'] ) && is_string( $_POST['is_3ds_cancelled'] ) ? sanitize_text_field( wp_unslash( $_POST['is_3ds_cancelled'] ) ) : '';
                 if ( 'true' === $is3dsCancelled ) {
                     if ( ! $this->upsellIntentMatches( $paymentIntent, $parentOrder, $currentOffer ) ) {
                         $logMessage = 'Rejected 3DS cancellation for an intent that is not this upsell.';
-                        LogService::getInstance()->error( $logMessage );
-                        RemoteLog::error( $logMessage );
+                        LogService::getInstance()->error(
+                            $logMessage,
+                            array(
+                                'payment_intent_id' => $paymentIntent->getId(),
+                                'order_id'          => $parentOrder->get_id(),
+                                'error_code'        => RemoteLog::ERROR_CODE_ORDER_MISMATCH,
+                            ),
+                            '',
+                            RemoteLog::ON_PAYMENT_CONFIRMATION_ERROR
+                        );
                         return $this->upsellErrorResponse(
                             $parentOrder,
                             __( "We couldn't verify this upsell payment. Your original order is unaffected.", 'airwallex-online-payments-gateway' ),
@@ -633,8 +691,15 @@ if ( class_exists( 'WFOCU_Gateway' ) ) {
             $upsellPackage = $this->packagePricedFromOffer( $upsellPackage, $currentOfferMeta, $parentOrder );
             if ( null === $upsellPackage ) {
                 $logMessage = 'Upsell price could not be calculated from the offer.';
-                LogService::getInstance()->error( $logMessage );
-                RemoteLog::error( $logMessage );
+                LogService::getInstance()->error(
+                    $logMessage,
+                    array(
+                        'order_id'   => $parentOrder->get_id(),
+                        'error_code' => RemoteLog::ERROR_CODE_AMOUNT_MISMATCH,
+                    ),
+                    '',
+                    RemoteLog::ON_PAYMENT_CREATION_ERROR
+                );
                 return $this->upsellErrorResponse(
                     $parentOrder,
                     __( "We couldn't process this upsell offer. Your original order is unaffected.", 'airwallex-online-payments-gateway' ),
@@ -725,7 +790,9 @@ if ( class_exists( 'WFOCU_Gateway' ) ) {
                             'is_funnelkit'   => 'yes',
                             'wp_order_id'    => (string) $parentOrder->get_id(),
                             'wfocu_offer_id' => (string) $currentOffer,
-                        ]);
+                        ] + ( function_exists( 'is_multisite' ) && is_multisite() && function_exists( 'get_current_blog_id' )
+                            ? [ 'wp_blog_id' => (int) get_current_blog_id() ]
+                            : [] ));
                     // Report the store origin as merchant_website_url (Mastercard AN 6022).
                     $merchantWebsiteUrl = Util::getMerchantWebsiteUrl();
                     if (!empty($merchantWebsiteUrl)) {
@@ -735,8 +802,12 @@ if ( class_exists( 'WFOCU_Gateway' ) ) {
                     LogService::getInstance()->debug('Upsell payment intent created: ' . $paymentIntent->getId());
                 }
             } catch (Exception $e) {
-                LogService::getInstance()->error('FunnelKit Upsell create intent failed: ' . $e->getMessage());
-                RemoteLog::error('FunnelKit Upsell create intent failed: ' . $e->getMessage(), RemoteLog::ON_PAYMENT_CREATION_ERROR);
+                LogService::getInstance()->error(
+                    'Failed to create FunnelKit upsell payment intent.',
+                    LogService::exceptionMetadata( $e, array( 'order_id' => $parentOrder->get_id() ) ),
+                    '',
+                    RemoteLog::ON_PAYMENT_CREATION_ERROR
+                );
                 return $this->upsellErrorResponse(
                     $parentOrder,
                     __( "We couldn't process this upsell offer. Your original order is unaffected.", 'airwallex-online-payments-gateway' ),
@@ -754,8 +825,17 @@ if ( class_exists( 'WFOCU_Gateway' ) ) {
                 || ! Util::amountsEqualAtCurrencyPrecision( (float) $paymentIntent->getAmount(), (float) $upsellPackage['total'], $currency )
             ) {
                 $logMessage = 'Created upsell intent does not match the offer amount. Confirmation was skipped.';
-                LogService::getInstance()->error( $logMessage );
-                RemoteLog::error( $logMessage );
+                LogService::getInstance()->error(
+                    $logMessage,
+                    array(
+                        'payment_intent_id' => $paymentIntent->getId(),
+                        'order_id'          => $parentOrder->get_id(),
+                        'currency'          => $currency,
+                        'error_code'        => RemoteLog::ERROR_CODE_AMOUNT_MISMATCH,
+                    ),
+                    '',
+                    RemoteLog::ON_PAYMENT_CONFIRMATION_ERROR
+                );
                 return $this->upsellErrorResponse(
                     $parentOrder,
                     __( "We couldn't process this upsell offer. Your original order is unaffected.", 'airwallex-online-payments-gateway' ),
@@ -766,8 +846,16 @@ if ( class_exists( 'WFOCU_Gateway' ) ) {
             $storedPackage = $this->upsellPackageToStore( $upsellPackage );
             if ( null === $storedPackage ) {
                 $logMessage = 'Created upsell intent has no package to book. Confirmation was skipped.';
-                LogService::getInstance()->error( $logMessage );
-                RemoteLog::error( $logMessage );
+                LogService::getInstance()->error(
+                    $logMessage,
+                    array(
+                        'payment_intent_id' => $paymentIntent->getId(),
+                        'order_id'          => $parentOrder->get_id(),
+                        'error_code'        => RemoteLog::ERROR_CODE_INTERNAL_ERROR,
+                    ),
+                    '',
+                    RemoteLog::ON_PAYMENT_CONFIRMATION_ERROR
+                );
                 return $this->upsellErrorResponse(
                     $parentOrder,
                     __( "We couldn't process this upsell offer. Your original order is unaffected.", 'airwallex-online-payments-gateway' ),
@@ -827,8 +915,18 @@ if ( class_exists( 'WFOCU_Gateway' ) ) {
                 }
                 $paymentIntentAfterCapture = $intentConfirmRequest->send();
             } catch (Exception $e) {
-                RemoteLog::error('FunnelKit Upsell process payment failed: ' . $e->getMessage());
-                LogService::getInstance()->error('Upsell failed:' . $e->getMessage());
+                LogService::getInstance()->error(
+                    'FunnelKit upsell payment confirmation failed.',
+                    LogService::exceptionMetadata(
+                        $e,
+                        array(
+                            'payment_intent_id' => $paymentIntent->getId(),
+                            'order_id'          => $parentOrder->get_id(),
+                        )
+                    ),
+                    '',
+                    RemoteLog::ON_PAYMENT_CONFIRMATION_ERROR
+                );
                 // The card may already have been charged. Leave the funnel open so the
                 // succeeded webhook can record the offer from the snapshot saved before confirm.
                 return $this->upsellErrorResponse(
@@ -891,8 +989,16 @@ if ( class_exists( 'WFOCU_Gateway' ) ) {
                 $fulfilled = $this->fulfillChargedUpsell( $parentOrder, $paymentIntent, $offerId );
                 if ( false === $fulfilled ) {
                     $logMessage = 'Rejected upsell payment intent that is not bound to the current offer.';
-                    LogService::getInstance()->error( $logMessage );
-                    RemoteLog::error( $logMessage );
+                    LogService::getInstance()->error(
+                        $logMessage,
+                        array(
+                            'payment_intent_id' => $paymentIntent->getId(),
+                            'order_id'          => $parentOrder->get_id(),
+                            'error_code'        => RemoteLog::ERROR_CODE_ORDER_MISMATCH,
+                        ),
+                        '',
+                        RemoteLog::ON_PAYMENT_CONFIRMATION_ERROR
+                    );
                     return $this->upsellErrorResponse(
                         $parentOrder,
                         __( "We couldn't verify this upsell payment. Your original order is unaffected.", 'airwallex-online-payments-gateway' ),
@@ -931,12 +1037,22 @@ if ( class_exists( 'WFOCU_Gateway' ) ) {
                     return $cancelled;
                 }
             } catch ( Exception $e ) {
-                LogService::getInstance()->error( 'Upsell 3DS cancel failed: ' . $e->getMessage() );
+                LogService::getInstance()->error(
+                    'Upsell 3DS payment intent cancellation failed.',
+                    LogService::exceptionMetadata( $e, array( 'payment_intent_id' => $paymentIntentId ) ),
+                    '',
+                    RemoteLog::ON_REFUND_ERROR
+                );
             }
             try {
                 return ( new RetrievePaymentIntent() )->setPaymentIntentId( $paymentIntentId )->send();
             } catch ( Exception $e ) {
-                LogService::getInstance()->error( 'Upsell 3DS intent could not be retrieved after cancellation: ' . $e->getMessage() );
+                LogService::getInstance()->error(
+                    'Upsell 3DS payment intent retrieval after cancellation failed.',
+                    LogService::exceptionMetadata( $e, array( 'payment_intent_id' => $paymentIntentId ) ),
+                    '',
+                    RemoteLog::ON_API_REQUEST_ERROR
+                );
                 return null;
             }
         }
@@ -1001,7 +1117,7 @@ if ( class_exists( 'WFOCU_Gateway' ) ) {
             return $tokenAccountId === $orderAccount->getAccountId();
         }
 
-        public function has_token( $order ) {
+        public function has_token( $order ): bool {
             if ( $this->fulfillingOrderId === (string) $order->get_id() ) {
                 return true;
             }
@@ -1024,8 +1140,18 @@ if ( class_exists( 'WFOCU_Gateway' ) ) {
                 /** @var StructPaymentIntent $paymentIntent */
                 $paymentIntent = ( new RetrievePaymentIntent() )->setPaymentIntentId( $paymentIntentId )->send();
             } catch (Exception $e) {
-                RemoteLog::error('Failed to fetch intent: ' . $e->getMessage());
-                LogService::getInstance()->warning($e->getMessage());
+                LogService::getInstance()->error(
+                    'Failed to retrieve payment intent for upsell eligibility.',
+                    LogService::exceptionMetadata(
+                        $e,
+                        array(
+                            'payment_intent_id' => $paymentIntentId,
+                            'order_id'          => $order->get_id(),
+                        )
+                    ),
+                    '',
+                    RemoteLog::ON_API_REQUEST_ERROR
+                );
                 return false;
             }
 
@@ -1049,7 +1175,7 @@ if ( class_exists( 'WFOCU_Gateway' ) ) {
         }
 
 
-        public static function get_instance() {
+        public static function get_instance(): self {
             if ( is_null( self::$instance ) ) {
                 self::$instance = new self();
             }
@@ -1096,7 +1222,7 @@ if ( class_exists( 'WFOCU_Gateway' ) ) {
                 $code = "3DS-Error";
             }
             // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- 3DS return page reached via redirect; value is escaped via esc_js() at the output sink below.
-            $paymentIntentId = isset( $_GET['payment_intent_id'] ) ? sanitize_text_field( wp_unslash( $_GET['payment_intent_id'] ) ) : '';
+            $paymentIntentId = isset( $_GET['payment_intent_id'] ) && is_string( $_GET['payment_intent_id'] ) ? sanitize_text_field( wp_unslash( $_GET['payment_intent_id'] ) ) : '';
             echo '<html lang="en">
                     <body>
                         <script type="text/javascript">

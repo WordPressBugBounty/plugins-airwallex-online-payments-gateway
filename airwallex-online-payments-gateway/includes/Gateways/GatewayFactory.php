@@ -25,7 +25,8 @@ class GatewayFactory {
             if (self::${$name}) {
                 return self::${$name};
             }
-            return new $gateway();
+            self::${$name} = new $gateway();
+            return self::${$name};
         }
 
         return null;
@@ -50,7 +51,7 @@ class GatewayFactory {
      * 
      * @return string
      */
-    public static function getPropertyNameForGateway($gateway) {
+    public static function getPropertyNameForGateway(string $gateway): string {
         return lcfirst(substr($gateway, strrpos($gateway, '\\') + 1)) . 'Gateway';
     }
 }

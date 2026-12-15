@@ -3,6 +3,7 @@
 namespace Airwallex\Gateways\Blocks;
 
 use Airwallex\Main;
+use Airwallex\Services\PluginHelper;
 use Automattic\WooCommerce\Blocks\Payments\Integrations\AbstractPaymentMethodType;
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -35,7 +36,7 @@ abstract class AirwallexWCBlockSupport extends AbstractPaymentMethodType {
 	 *
 	 * @return boolean
 	 */
-	public function is_active() {
+	public function is_active(): bool {
 		return 'yes' === $this->enabled;
 	}
 
@@ -44,8 +45,8 @@ abstract class AirwallexWCBlockSupport extends AbstractPaymentMethodType {
 	 *
 	 * @return array
 	 */
-	public function get_payment_method_script_handles() {
-		if (is_cart() || is_checkout()) {
+	public function get_payment_method_script_handles(): array {
+		if (is_cart() || PluginHelper::isCheckoutPage()) {
 			wp_enqueue_style('airwallex-block-css');
 		}
 
@@ -53,8 +54,8 @@ abstract class AirwallexWCBlockSupport extends AbstractPaymentMethodType {
 
 		wp_register_script(
 			'airwallex-wc-blocks-integration',
-			AIRWALLEX_PLUGIN_URL . '/build/airwallex-wc-blocks.min.js',
-			array('airwallex-common-js', 'wp-plugins', 'wp-element'),
+			PluginHelper::getPluginUrl( 'build/airwallex-wc-blocks.min.js' ),
+			array('airwallex-common-js', 'airwallex-lib-js', 'wp-plugins', 'wp-element'),
 			AIRWALLEX_VERSION,
 			true
 		);
@@ -67,12 +68,12 @@ abstract class AirwallexWCBlockSupport extends AbstractPaymentMethodType {
 	 *
 	 * @return array
 	 */
-	public function get_payment_method_script_handles_for_admin() {
+	public function get_payment_method_script_handles_for_admin(): array {
 		wp_enqueue_style('airwallex-block-css');
 
 		wp_register_script(
 			'airwallex-wc-blocks-integration',
-			AIRWALLEX_PLUGIN_URL . '/build/airwallex-wc-blocks.min.js',
+			PluginHelper::getPluginUrl( 'build/airwallex-wc-blocks.min.js' ),
 			array( 'wp-element' ),
 			AIRWALLEX_VERSION,
 			true
@@ -86,7 +87,7 @@ abstract class AirwallexWCBlockSupport extends AbstractPaymentMethodType {
 	 *
 	 * @return boolean
 	 */
-	public function canDoSubscription() {
+	public function canDoSubscription(): bool {
 		return class_exists( 'WC_Subscriptions_Order' ) && function_exists( 'wcs_create_renewal_order' );
 	}
 
@@ -95,19 +96,19 @@ abstract class AirwallexWCBlockSupport extends AbstractPaymentMethodType {
 	 *
 	 * @return string[]
 	 */
-	public function get_supported_features() {
-		return $this->gateway->supports;
+	public function get_supported_features(): array {
+		return is_object( $this->gateway ) && is_array( $this->gateway->supports ) ? $this->gateway->supports : array();
 	}
 
 	/**
 	 * Returns an associative array of data to be exposed for the payment method's client side.
 	 */
-	public function get_payment_method_data() {
+	public function get_payment_method_data(): array {
 		$data = [
 			'enabled'     => $this->is_active(),
 			'name'        => $this->name,
 			'title'       => $this->settings['title'] ?? '',
-			'description' => $this->settings['description'],
+			'description' => $this->settings['description'] ?? '',
 			'supports'    => $this->get_supported_features(),
 		];
 

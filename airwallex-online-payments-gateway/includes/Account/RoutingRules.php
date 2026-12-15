@@ -12,11 +12,11 @@ class RoutingRules {
 	const BASIS_BILLING_COUNTRY  = 'billing_country';
 	const BASIS_CURRENCY         = 'currency';
 
-	private $basis;
+	private string $basis;
 
-	private $rules;
+	private array $rules;
 
-	private $enabled;
+	private bool $enabled;
 
 	public function __construct( array $data = array() ) {
 		$this->enabled = isset( $data['enabled'] ) ? (bool) $data['enabled'] : false;
@@ -37,7 +37,7 @@ class RoutingRules {
 	 * @param string $env
 	 * @return self
 	 */
-	public static function load( $env = '' ) {
+	public static function load( $env = '' ): self {
 		$data = self::readStore();
 		$key  = self::envKey( $env );
 		return new self( isset( $data[ $key ] ) && is_array( $data[ $key ] ) ? $data[ $key ] : array() );
@@ -48,7 +48,7 @@ class RoutingRules {
 	 *
 	 * @param string $env
 	 */
-	public function save( $env = '' ) {
+	public function save( $env = '' ): void {
 		$data         = self::readStore();
 		$key          = self::envKey( $env );
 		$data[ $key ] = array(
@@ -65,7 +65,7 @@ class RoutingRules {
 	 *
 	 * @return array
 	 */
-	private static function readStore() {
+	private static function readStore(): array {
 		$data = get_option( self::OPTION_ROUTING_RULES, array() );
 		$data = is_array( $data ) ? $data : array();
 		if ( ! self::isSharedShape( $data ) ) {
@@ -96,7 +96,7 @@ class RoutingRules {
 	 * @param array $data
 	 * @return bool
 	 */
-	private static function isSharedShape( array $data ) {
+	private static function isSharedShape( array $data ): bool {
 		return isset( $data['enabled'] ) || isset( $data['basis'] ) || isset( $data['rules'] );
 	}
 
@@ -106,27 +106,27 @@ class RoutingRules {
 	 * @param string $env
 	 * @return string
 	 */
-	private static function envKey( $env = '' ) {
+	private static function envKey( $env = '' ): string {
 		return Util::normalizeEnvironment( $env ? $env : Util::getEnvironment() );
 	}
 
-	public function isEnabled() {
+	public function isEnabled(): bool {
 		return $this->enabled;
 	}
 
-	public function getBasis() {
+	public function getBasis(): string {
 		return $this->basis;
 	}
 
-	public function getRules() {
+	public function getRules(): array {
 		return $this->rules;
 	}
 
-	public static function validBases() {
+	public static function validBases(): array {
 		return array( self::BASIS_SHIPPING_COUNTRY, self::BASIS_BILLING_COUNTRY, self::BASIS_CURRENCY );
 	}
 
-	public function resolveSignal( $order ) {
+	public function resolveSignal( $order ): string {
 		if ( ! is_object( $order ) ) {
 			return '';
 		}
@@ -141,7 +141,7 @@ class RoutingRules {
 		}
 	}
 
-	public function resolvePreviewSignal() {
+	public function resolvePreviewSignal(): string {
 		switch ( $this->basis ) {
 			case self::BASIS_BILLING_COUNTRY:
 				return $this->sessionCountry( 'get_billing_country' );
@@ -153,18 +153,18 @@ class RoutingRules {
 		}
 	}
 
-	private function orderValue( $order, $method ) {
+	private function orderValue( $order, $method ): string {
 		return is_callable( array( $order, $method ) ) ? (string) $order->$method() : '';
 	}
 
-	private function sessionCountry( $method ) {
+	private function sessionCountry( $method ): string {
 		if ( ! function_exists( 'WC' ) || ! WC() || ! WC()->customer || ! is_callable( array( WC()->customer, $method ) ) ) {
 			return '';
 		}
 		return (string) WC()->customer->$method();
 	}
 
-	public static function parseMatchList( $raw, $basis ) {
+	public static function parseMatchList( $raw, $basis ): array {
 		$tokens = array();
 		foreach ( explode( ',', (string) $raw ) as $piece ) {
 			$token = strtoupper( trim( $piece ) );
@@ -179,19 +179,19 @@ class RoutingRules {
 		return array( $tokens, '' );
 	}
 
-	private static function isAcceptedMatchCode( $token, $basis ) {
+	private static function isAcceptedMatchCode( $token, $basis ): bool {
 		$pattern = self::BASIS_CURRENCY === $basis ? '/^[A-Z]{3}$/' : '/^[A-Z]{2}$/';
 		return 1 === preg_match( $pattern, $token ) && isset( self::validMatchCodes( $basis )[ $token ] );
 	}
 
-	public static function validMatchCodes( $basis ) {
+	public static function validMatchCodes( $basis ): array {
 		if ( self::BASIS_CURRENCY === $basis ) {
 			return get_woocommerce_currencies();
 		}
 		return WC()->countries->get_countries();
 	}
 
-	public function matchAccountId( $signal ) {
+	public function matchAccountId( $signal ): string {
 		if ( '' === (string) $signal ) {
 			return '';
 		}

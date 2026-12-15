@@ -8,10 +8,13 @@ if ( ! defined( 'ABSPATH' ) ) {
 use Airwallex\Account\AccountRepository;
 use Airwallex\Account\ConnectedAccount;
 use Airwallex\Services\LogService;
+use Airwallex\PayappsPlugin\CommonLibrary\Gateway\PluginService\Log as RemoteLog;
 use Airwallex\Services\CacheService;
 use Airwallex\Services\Util;
+use Airwallex\Services\WebhookProvisioningService;
 use Airwallex\Main;
 use Exception;
+use Airwallex\PayappsPlugin\CommonLibrary\Configuration\Init as CommonLibraryInit;
 use Airwallex\PayappsPlugin\CommonLibrary\Gateway\PluginService\ConnectionFinalize;
 use Airwallex\PayappsPlugin\CommonLibrary\Struct\ConnectionFinalizeResponse;
 
@@ -19,7 +22,7 @@ class ConnectionFlowController {
     const CACHE_KEY_PREFIX_CONNECTION_REQUEST_ID = 'awx_connection_request_id_';
     const CACHE_KEY_PREFIX_CONNECTION_FINALIZE = 'awx_connection_finalize_';
     const ROUTE_SLUG_CONNECTION_CALLBACK = 'airwallex_connection_callback';
-    protected $cacheService = null;
+    protected ?CacheService $cacheService = null;
 
     public function __construct() {
         $this->cacheService = CacheService::getInstance();
@@ -27,7 +30,7 @@ class ConnectionFlowController {
 
     public function startConnection() {
         // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- wc_clean() recursively sanitizes the value, but the sniff doesn't recognize it.
-        $env = isset($_POST['env']) ? wc_clean(wp_unslash($_POST['env'])) : 'prod';
+        $env = isset($_POST['env']) && is_string($_POST['env']) ? wc_clean(wp_unslash($_POST['env'])) : 'prod';
 
         try {
             check_ajax_referer('wc-airwallex-admin-settings-start-connection-flow', 'security');
@@ -70,7 +73,12 @@ class ConnectionFlowController {
                 'redirect_url' => $startConnectionUrl,
             ]);
         } catch (Exception $e) {
-            LogService::getInstance()->error('Failed to start connection', $e->getMessage());
+            LogService::getInstance()->error(
+                'Failed to start connection flow.',
+                LogService::exceptionMetadata( $e ),
+                '',
+                RemoteLog::ON_CONNECTION_ERROR
+            );
             wp_send_json([
                 'success' => false,
                 'message' => __('Something went wrong while trying to connect your account. Please try again.', 'airwallex-online-payments-gateway'),
@@ -93,7 +101,7 @@ class ConnectionFlowController {
         }
 
         // phpcs:ignore WordPress.Security.NonceVerification.Recommended,WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- OAuth-style callback reached via redirect from Airwallex; admin capability is verified above; wc_clean() sanitizes the value, but the sniff doesn't recognize it.
-        $requestId = isset( $_GET['requestId'] ) ? wc_clean( wp_unslash( $_GET['requestId'] ) ) : '';
+        $requestId = isset( $_GET['requestId'] ) && is_string( $_GET['requestId'] ) ? wc_clean( wp_unslash( $_GET['requestId'] ) ) : '';
         $requestId = is_string( $requestId ) ? $requestId : '';
 
         LogService::getInstance()->debug(
@@ -110,14 +118,21 @@ class ConnectionFlowController {
             ? $this->cacheService->get( self::CACHE_KEY_PREFIX_CONNECTION_REQUEST_ID . $requestId )
             : null;
         $cachedUserId  = is_array( $cachedRequestData ) && isset( $cachedRequestData['userId'] ) ? (int) $cachedRequestData['userId'] : 0;
+        $cachedEnv     = is_array( $cachedRequestData ) && isset( $cachedRequestData['env'] ) && is_string( $cachedRequestData['env'] ) ? $cachedRequestData['env'] : '';
         $currentUserId = get_current_user_id();
         if ( ! is_array( $cachedRequestData )
             || empty( $cachedRequestData['requestId'] )
             || ! hash_equals( (string) $cachedRequestData['requestId'], $requestId )
             || $cachedUserId <= 0
             || $cachedUserId !== $currentUserId
+            || ! Util::isValidEnvironment( $cachedEnv )
             || ! empty( $cachedRequestData['consumed'] ) ) {
-            LogService::getInstance()->error( 'Failed to finalize connection', 'Invalid request state.' );
+            LogService::getInstance()->error(
+                'Failed to finalize connection due to invalid request state.',
+                array( 'error_code' => RemoteLog::ERROR_CODE_AUTH_FAILED ),
+                '',
+                RemoteLog::ON_CONNECTION_ERROR
+            );
             wp_safe_redirect( admin_url( 'admin.php?page=wc-settings&tab=checkout&section=airwallex_general' ) );
             return;
         }
@@ -151,11 +166,21 @@ class ConnectionFlowController {
                 ->setRequestId($requestId);
             unset( $accessToken );
 
+            $targetEnv = Util::normalizeApiEnvironment( $cachedEnv );
+
             /** @var ConnectionFinalizeResponse $connectionFinalizeResponse */
-            $connectionFinalizeResponse = $finalizeRequest->send();
+            $connectionFinalizeResponse = Util::withPreservedInit(
+                function () use ( $finalizeRequest, $targetEnv ) {
+                    CommonLibraryInit::getInstance()->updateConfig(
+                        array(
+                            'env' => $targetEnv,
+                        )
+                    );
+                    return $finalizeRequest->send();
+                }
+            );
 
             if (!empty($connectionFinalizeResponse->getError())) {
-                LogService::getInstance()->error('connectionCallback', $connectionFinalizeResponse->getError());
                 throw new Exception($connectionFinalizeResponse->getError());
             }
             wp_safe_redirect(admin_url('admin.php?page=wc-settings&tab=checkout&section=airwallex_general'));
@@ -165,15 +190,19 @@ class ConnectionFlowController {
 
             // Connection flow failed after state verification. Switch the active mode
             // to API key so the settings screen shows the fallback API key inputs.
-            $targetEnv = isset( $cachedRequestData['env'] ) && is_string( $cachedRequestData['env'] ) ? $cachedRequestData['env'] : null;
-            if ( Util::isSandboxEnvironment( $targetEnv ) ) {
+            if ( Util::isSandboxEnvironment( $cachedEnv ) ) {
                 update_option('airwallex_connection_type_demo', 'api_key');
             } else {
                 update_option('airwallex_connection_type', 'api_key');
             }
 
             wp_safe_redirect(admin_url('admin.php?page=wc-settings&tab=checkout&section=airwallex_general&error=connection_failed'));
-            LogService::getInstance()->error('Failed to finalize connection', $e->getMessage());
+            LogService::getInstance()->error(
+                'Failed to finalize connection flow.',
+                LogService::exceptionMetadata( $e ),
+                '',
+                RemoteLog::ON_CONNECTION_ERROR
+            );
         }
 	}
 
@@ -188,7 +217,8 @@ class ConnectionFlowController {
             if ( ! is_array( $postData ) ) {
                 $postData = array();
             }
-            $requestId = isset($postData['request_id']) ? wc_clean(wp_unslash($postData['request_id'])) : '';
+            $requestId = isset($postData['request_id']) && is_string($postData['request_id']) ? wc_clean(wp_unslash($postData['request_id'])) : '';
+            $requestId = is_string($requestId) ? $requestId : '';
 
             $cachedRequestData = $this->cacheService->get(self::CACHE_KEY_PREFIX_CONNECTION_REQUEST_ID . $requestId);
             if ( ! is_array( $cachedRequestData ) || empty( $cachedRequestData['env'] ) || ! is_string( $cachedRequestData['env'] ) ) {
@@ -197,28 +227,52 @@ class ConnectionFlowController {
             $cachedToken = $this->cacheService->get(self::CACHE_KEY_PREFIX_CONNECTION_FINALIZE . $requestId);
             $this->verifySignature($headers, $content, $cachedToken);
 
-            // Capture whether the whole store had no credentials BEFORE we write
-            // the flat options. One empty environment is not a fresh install.
-            $wasNewClient = Util::isFreshStore();
-            $optionSuffix = Util::isSandboxEnvironment( $cachedRequestData['env'] ) ? '_demo' : '';
-            foreach (['client_id', 'api_key', 'webhook_secret', 'account_id', 'account_name'] as $key) {
-                update_option( 'airwallex_' . $key . $optionSuffix, $this->accountSettingValue( $postData, $key ) );
+            // Validate all incoming fields before reading or writing store options.
+            $env    = $cachedRequestData['env'];
+            $values = array();
+            foreach ( array( 'client_id', 'api_key', 'webhook_secret', 'account_id', 'account_name' ) as $key ) {
+                $values[ $key ] = $this->accountSettingValue( $postData, $key );
             }
-            update_option('airwallex_enable_sandbox', Util::isSandboxEnvironment( $cachedRequestData['env'] ) ? 'yes' : 'no');
-            if ( Util::ENV_PROD === Util::normalizeEnvironment( $cachedRequestData['env'] ) ) {
+
+            // Consume one-time callback tokens immediately so concurrent replays cannot pass verification during remote cleanup.
+            $this->cacheService->remove( self::CACHE_KEY_PREFIX_CONNECTION_REQUEST_ID . $requestId );
+            $this->cacheService->remove( self::CACHE_KEY_PREFIX_CONNECTION_FINALIZE . $requestId );
+
+            $wasNewClient    = Util::isFreshStore();
+            $repository      = new AccountRepository();
+            $hadRegistry     = $repository->registryExists();
+            $previousAccount = $hadRegistry
+                ? $repository->getDefault( $env )
+                : ConnectedAccount::fromLegacyOptions( $env );
+            $newAccount      = new ConnectedAccount(
+                array(
+                    'account_id'      => $values['account_id'],
+                    'account_name'    => $values['account_name'],
+                    'client_id'       => $values['client_id'],
+                    'api_key'         => $values['api_key'],
+                    'webhook_secret'  => $values['webhook_secret'],
+                    'connection_type' => ConnectedAccount::CONNECTION_TYPE_FLOW,
+                )
+            );
+            // Persist the registry before writing flat options or cleaning up remote webhooks so a write failure fails closed.
+            if ( ! $this->syncConnectedAccountRegistry( $env, $newAccount, $wasNewClient ) ) {
+                throw new Exception( __( 'Failed to save settings.', 'airwallex-online-payments-gateway' ) );
+            }
+            $optionSuffix = Util::isSandboxEnvironment( $env ) ? '_demo' : '';
+            foreach ( $values as $key => $value ) {
+                update_option( 'airwallex_' . $key . $optionSuffix, $value );
+            }
+            update_option( 'airwallex_enable_sandbox', Util::isSandboxEnvironment( $env ) ? 'yes' : 'no' );
+            if ( Util::ENV_PROD === Util::normalizeEnvironment( $env ) ) {
                 update_option('airwallex_connection_type', 'connection_flow');
             } else {
                 update_option('airwallex_connection_type_demo', 'connection_flow');
             }
-
-            // Keep the v2 account registry in sync with the OAuth connect
-            // (RFC §5.3, §5.5.1): a fresh install's first connect seeds the
-            // registry; when a registry already exists, the connect flow only
-            // replaces the default account's credentials.
-            $this->syncConnectedAccountRegistry( $cachedRequestData['env'], $postData, $wasNewClient );
-
-            $this->cacheService->remove( self::CACHE_KEY_PREFIX_CONNECTION_REQUEST_ID . $requestId );
-            $this->cacheService->remove( self::CACHE_KEY_PREFIX_CONNECTION_FINALIZE . $requestId );
+            $this->cleanupReplacedWebhook( $env, $previousAccount, $newAccount );
+            WebhookProvisioningService::clearStatusCache( $newAccount, $env );
+            if ( $previousAccount instanceof ConnectedAccount && $previousAccount->hasCredentials() ) {
+                WebhookProvisioningService::clearStatusCache( $previousAccount, $env );
+            }
 
             LogService::getInstance()->debug('Save Account Setting successfully');
             wp_send_json([
@@ -227,47 +281,53 @@ class ConnectionFlowController {
             ]);
         } catch (Exception $e) {
             LogService::getInstance()->error(
-                'Failed to save settings',
-                array(
-                    'reason'         => $e->getMessage(),
-                    'correlation_id' => Util::correlationId( $requestId ),
-                )
+                'Failed to save account settings.',
+                LogService::exceptionMetadata(
+                    $e,
+                    array( 'correlation_id' => Util::correlationId( $requestId ) )
+                ),
+                '',
+                RemoteLog::ON_CONNECTION_ERROR
             );
             wp_send_json([
                 'success' => false,
                 'message' => __('Failed to save settings.', 'airwallex-online-payments-gateway'),
             ]);
         }
-	}
+    }
 
-    private function syncConnectedAccountRegistry( $env, array $postData, $wasNewClient = false ) {
-        $account = new ConnectedAccount(
-            array(
-                'account_id'      => $this->trimmedPostValue( $postData, 'account_id' ),
-                'account_name'    => $this->trimmedPostValue( $postData, 'account_name' ),
-                'client_id'       => $this->trimmedPostValue( $postData, 'client_id' ),
-                'api_key'         => $this->trimmedPostValue( $postData, 'api_key' ),
-                'webhook_secret'  => $this->trimmedPostValue( $postData, 'webhook_secret' ),
-                'connection_type' => ConnectedAccount::CONNECTION_TYPE_FLOW,
-            )
-        );
+    private function syncConnectedAccountRegistry( $env, ConnectedAccount $account, $wasNewClient = false ): bool {
+        return ( new AccountRepository() )->syncConnectedDefault( $account, $env, (bool) $wasNewClient );
+    }
 
-        $repository = new AccountRepository();
-        if ( $repository->registryExists() ) {
-            $repository->updateDefaultAccount( $account, $env );
+    /**
+     * Best-effort cleanup of an API-key-provisioned webhook replaced by OAuth.
+     *
+     * @param string                $env
+     * @param ConnectedAccount|null $previousAccount
+     * @param ConnectedAccount      $newAccount
+     */
+    private function cleanupReplacedWebhook(
+        string $env,
+        ?ConnectedAccount $previousAccount,
+        ConnectedAccount $newAccount
+    ): void {
+        $sameAccount = $previousAccount instanceof ConnectedAccount && $previousAccount->getAccountId() === $newAccount->getAccountId();
+        if ( $sameAccount ) {
+            $option = WebhookProvisioningService::optionKey( $env, $newAccount->getAccountId() );
+            if ( $previousAccount->hasCredentials()
+                && ! empty( get_option( $option, array() ) )
+                && ! hash_equals( $previousAccount->getWebhookSecret(), $newAccount->getWebhookSecret() ) ) {
+                ( new WebhookProvisioningService() )->remove( $previousAccount, $env );
+            } else {
+                delete_option( $option );
+            }
             return;
         }
 
-        // No registry: only seed one for a genuinely fresh install (this connect
-        // is the first credential the store ever had). An existing 1:1 merchant
-        // who reconnects stays on v1 flat options and never opts in here.
-        if ( $wasNewClient ) {
-            $repository->initializeFromFirstConnect( $account, $env );
+        if ( $previousAccount instanceof ConnectedAccount ) {
+            WebhookProvisioningService::cleanupReplacedAccount( new AccountRepository(), $previousAccount, $env );
         }
-    }
-
-    private function trimmedPostValue( array $postData, $key ) {
-        return isset( $postData[ $key ] ) ? trim( (string) $postData[ $key ] ) : '';
     }
 
     /**

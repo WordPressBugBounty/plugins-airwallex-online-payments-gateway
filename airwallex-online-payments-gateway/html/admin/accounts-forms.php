@@ -4,10 +4,7 @@
 	<input type="hidden" name="action" value="<?php echo esc_attr( $actionAdd ); ?>" />
 </form>
 <?php
-if ( ! $hasRegistry ) {
-	return;
-}
-foreach ( $accountRows as $airwallex_account ) {
+foreach ( $hasRegistry ? $accountRows : array() as $airwallex_account ) {
 	if ( '' === $airwallex_account['id'] ) {
 		continue;
 	}

@@ -1,6 +1,6 @@
 {
   "name": "airwallex/airwallex-online-payments-gateway",
-  "version": "1.40.0",
+  "version": "1.41.0",
   "description": "Official Airwallex Plugin.",
   "homepage": "https://www.airwallex.com",
   "license": "GPL-3.0",
@@ -27,10 +27,15 @@
       "dealerdirect/phpcodesniffer-composer-installer": true
     },
     "platform": {
-      "php": "7.2.0"
+      "php": "7.4.0"
     }
   },
   "require": {
-    "airwallex/payapps-plugin-php-common-lib": "1.39.*"
+    "airwallex/payapps-plugin-php-common-lib": "1.50.0",
+    "php": ">=7.4"
+  },
+  "scripts": {
+    "lint:syntax": "bash scripts/ci-test-php-syntax.sh",
+    "test": "@php vendor/bin/phpunit --no-coverage"
   }
 }

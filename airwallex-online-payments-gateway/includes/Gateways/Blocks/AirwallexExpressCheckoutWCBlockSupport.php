@@ -6,6 +6,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
+use Airwallex\Services\PluginHelper;
 use Airwallex\Services\Util;
 use Airwallex\Gateways\ExpressCheckout;
 use Airwallex\Services\LogService;
@@ -17,8 +18,9 @@ class AirwallexExpressCheckoutWCBlockSupport extends AirwallexWCBlockSupport {
 	/**
 	 * Initializes the payment method type.
 	 */
-	public function initialize() {
-		$this->settings              = get_option( 'airwallex-online-payments-gatewayairwallex_card_settings', array() );
+	public function initialize(): void {
+		$settings                    = get_option( 'airwallex-online-payments-gatewayairwallex_card_settings', array() );
+		$this->settings              = is_array( $settings ) ? $settings : array();
 		$this->enabled               = ! empty( $this->settings['enabled'] ) && in_array( $this->settings['enabled'], array( 'yes', 1, true, '1' ), true ) ? 'yes' : 'no';
 		$this->gateway               = new ExpressCheckout();
 	}
@@ -28,8 +30,8 @@ class AirwallexExpressCheckoutWCBlockSupport extends AirwallexWCBlockSupport {
 	 *
 	 * @return void
 	 */
-	public function enqueue_style() {
-		if (!is_checkout() && !is_cart()) {
+	public function enqueue_style(): void {
+		if (!PluginHelper::isCheckoutPage() && !is_cart()) {
             return;
         }
 
@@ -41,15 +43,15 @@ class AirwallexExpressCheckoutWCBlockSupport extends AirwallexWCBlockSupport {
 	 *
 	 * @return array
 	 */
-	public function get_payment_method_script_handles() {
-		$this->enqueue_style();
-
+	public function get_payment_method_script_handles(): array {
 		$this->ensureScriptDependenciesRegistered();
 
-		$dependencies = (( function_exists('is_login') && is_login() ) || is_admin()) ? ['jquery', 'wp-element'] : ['jquery', 'jquery-blockui', 'airwallex-common-js', 'wp-element'];
+		$this->enqueue_style();
+
+		$dependencies = (( function_exists('is_login') && is_login() ) || is_admin()) ? ['jquery', 'wp-element'] : ['jquery', 'jquery-blockui', 'airwallex-common-js', 'airwallex-lib-js', 'wp-element'];
 		wp_register_script(
 			'airwallex-wc-ec-blocks-integration',
-			AIRWALLEX_PLUGIN_URL . '/build/airwallex-wc-ec-blocks.min.js',
+			PluginHelper::getPluginUrl( 'build/airwallex-wc-ec-blocks.min.js' ),
 			$dependencies,
 			AIRWALLEX_VERSION,
 			true
@@ -63,12 +65,12 @@ class AirwallexExpressCheckoutWCBlockSupport extends AirwallexWCBlockSupport {
 	 *
 	 * @return array
 	 */
-	public function get_payment_method_script_handles_for_admin() {
+	public function get_payment_method_script_handles_for_admin(): array {
 		$this->enqueue_style();
 
 		wp_register_script(
 			'airwallex-wc-ec-blocks-integration',
-			AIRWALLEX_PLUGIN_URL . '/build/airwallex-wc-ec-blocks.min.js',
+			PluginHelper::getPluginUrl( 'build/airwallex-wc-ec-blocks.min.js' ),
 			['jquery', 'wp-element'],
 			AIRWALLEX_VERSION,
 			true
@@ -80,7 +82,7 @@ class AirwallexExpressCheckoutWCBlockSupport extends AirwallexWCBlockSupport {
 	/**
 	 * Returns an associative array of data to be exposed for the payment method's client side.
 	 */
-	public function get_payment_method_data() {
+	public function get_payment_method_data(): array {
 		$shouldDisplay = $this->shouldDisplay();
 		$data = $this->gateway->getExpressCheckoutScriptData(true);
 		if (isset($data['googlePayEnabled'])) {
@@ -92,7 +94,7 @@ class AirwallexExpressCheckoutWCBlockSupport extends AirwallexWCBlockSupport {
 		return $data;
 	}
 
-	public function shouldDisplay() {
+	public function shouldDisplay(): bool {
 		$gateways = WC()->payment_gateways->get_available_payment_gateways();
 
 		if (!isset($gateways['airwallex_card']) || !isset($gateways['airwallex_express_checkout'])) {
@@ -122,7 +124,7 @@ class AirwallexExpressCheckoutWCBlockSupport extends AirwallexWCBlockSupport {
 		}
 
 		// Don't show on checkout if disabled.
-		if (is_checkout()) {
+		if (PluginHelper::isCheckoutPage()) {
 			return $this->gateway->shouldShowButtonOnPage('checkout');
 		}
 

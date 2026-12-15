@@ -23,6 +23,7 @@ abstract class AbstractAirwallexGateway extends WC_Payment_Gateway {
 	protected $quoteController;
 	protected $orderController;
 	public $paymentMethodName;
+	private static array $registeredHookClasses = array();
 
 	public function __construct() {
 		$this->logService = ServiceFactory::createLogService();
@@ -39,13 +40,17 @@ abstract class AbstractAirwallexGateway extends WC_Payment_Gateway {
 		$this->registerHooks();
 	}
 
-	public function registerHooks() {
+	public function registerHooks(): void {
+		if ( ! empty( self::$registeredHookClasses[ static::class ] ) ) {
+			return;
+		}
+		self::$registeredHookClasses[ static::class ] = true;
 		add_filter( 'wc_airwallex_settings_nav_tabs', array( $this, 'adminNavTab' ), 14 );
 		add_action( 'woocommerce_airwallex_settings_checkout_' . $this->id, array( $this, 'enqueueAdminScripts' ) );
 		add_action( 'woocommerce_update_options_payment_gateways_' . $this->id, [ $this, 'process_admin_options' ] );
 	}
 
-	public function needs_setup() {
+	public function needs_setup(): bool {
 		return true;
 	}
 }

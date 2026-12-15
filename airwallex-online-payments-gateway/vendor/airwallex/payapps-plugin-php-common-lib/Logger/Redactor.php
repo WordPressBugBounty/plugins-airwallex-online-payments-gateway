@@ -4,6 +4,17 @@ namespace Airwallex\PayappsPlugin\CommonLibrary\Logger;
 
 class Redactor
 {
+    const CREDENTIAL_KEY_PATTERN = '(?:[a-z0-9]+[-_]){0,5}[a-z0-9]*(?:'
+        . '(?:x[-_ ]?)?(?:api[-_ ]?key|client[-_ ]?(?:id|secret))'
+        . '|(?:access|refresh)[-_ ]?token|webhook[-_ ]?secret|token(?:[-_ ]?signing[-_ ]?key)?'
+        . '|(?:private|signing|access|secret|encryption)[-_ ]?key'
+        . '|secret|token|password|passphrase|authorization)';
+
+    const PAYMENT_SENSITIVE_KEY_PATTERN = '(?:[a-z0-9]+[-_]){0,5}(?:'
+        . 'card[-_ ]?(?:number|expiry)|pan|cvv2?|cvc2?|csc|security[-_ ]?code'
+        . '|expiry(?:[-_ ]?(?:month|year))?|iban'
+        . '|account[-_ ]?number|routing[-_ ]?number|order[-_ ]?key)';
+
     public static function redact($value, int $depth = 0)
     {
         // Logs must stay bounded even when callers supply cyclic objects or arrays.
@@ -40,12 +51,17 @@ class Redactor
 
     private static function isSensitiveKey(string $key): bool
     {
-        $normalized = strtolower(preg_replace('/[^a-z0-9]/i', '', $key));
-        return in_array($normalized, [
+        $normalized = strtolower((string) preg_replace('/[^a-z0-9]/i', '', $key));
+        if (in_array($normalized, [
             'apikey', 'clientid', 'clientsecret', 'token', 'accesstoken',
             'refreshtoken', 'authorization', 'xapikey', 'xclientid',
-            'secret', 'password', 'webhooksecret', 'tokensigningkey',
-        ], true);
+            'secret', 'password', 'passphrase', 'webhooksecret', 'tokensigningkey',
+            'cardnumber', 'pan', 'cvv', 'cvv2', 'cvc', 'cvc2', 'csc', 'securitycode',
+            'expiry', 'expirymonth', 'expiryyear', 'cardexpiry', 'iban', 'accountnumber', 'routingnumber',
+        ], true)) {
+            return true;
+        }
+        return 1 === preg_match('/(?:secret|token|password|passphrase|apikey|privatekey|signingkey|accesskey|secretkey|encryptionkey|orderkey)$/', $normalized);
     }
 
     private static function isPhoneKey(string $key): bool
@@ -64,9 +80,7 @@ class Redactor
             return '[redacted]';
         }
 
-        $key = '(?:x[-_ ]?)?(?:api[-_ ]?key|client[-_ ]?(?:id|secret))'
-            . '|(?:access|refresh)[-_ ]?token|token(?:[-_ ]?signing[-_ ]?key)?'
-            . '|webhook[-_ ]?secret|authorization|secret|password';
+        $key = self::CREDENTIAL_KEY_PATTERN . '|' . self::PAYMENT_SENSITIVE_KEY_PATTERN;
         // Unstructured text has no reliable secret boundary; discard the tail.
         $masked = preg_replace(
             '/(?<![a-z0-9_])(' . $key . ')(["\x27]?\s*[:=]\s*)[\s\S]*/i',
@@ -117,7 +131,7 @@ class Redactor
         return is_string($masked) ? $masked : '[redacted]';
     }
 
-    private static function normalizeTextEscapes(string $input)
+    public static function normalizeTextEscapes(string $input)
     {
         for ($depth = 0; $depth < 10; $depth++) {
             $decoded = preg_replace_callback(

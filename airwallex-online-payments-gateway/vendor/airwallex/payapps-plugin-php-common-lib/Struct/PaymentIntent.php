@@ -91,6 +91,8 @@ class PaymentIntent extends AbstractBase
      */
     private $createdAt;
 
+    private $conversionQuoteId;
+
     /**
      * @var string
      */
@@ -202,6 +204,16 @@ class PaymentIntent extends AbstractBase
     private $refundedAmount;
 
     /**
+     * @var float
+     */
+    private $originalAmount;
+
+    /**
+     * @var string
+     */
+    private $originalCurrency;
+
+    /**
      * @return bool
      */
     public function isAuthorized(): bool
@@ -248,7 +260,7 @@ class PaymentIntent extends AbstractBase
      */
     public function getAmount(): float
     {
-        return $this->amount;
+        return $this->amount ?? 0.0;
     }
 
     /**
@@ -286,7 +298,13 @@ class PaymentIntent extends AbstractBase
      */
     public function getBaseAmount(): float
     {
-        return $this->baseAmount ?? 0.0;
+        if ($this->baseAmount !== null) {
+            return $this->baseAmount;
+        }
+        if ($this->baseCurrency !== null && $this->baseCurrency !== '') {
+            return 0.0;
+        }
+        return $this->originalAmount ?? 0.0;
     }
 
     /**
@@ -297,6 +315,31 @@ class PaymentIntent extends AbstractBase
     public function setBaseAmount(float $baseAmount): PaymentIntent
     {
         $this->baseAmount = $baseAmount;
+        return $this;
+    }
+
+    /**
+     * @return float
+     */
+    public function getOriginalAmount(): float
+    {
+        if ($this->originalAmount !== null) {
+            return $this->originalAmount;
+        }
+        if ($this->originalCurrency !== null && $this->originalCurrency !== '') {
+            return 0.0;
+        }
+        return $this->baseAmount ?? 0.0;
+    }
+
+    /**
+     * @param float $originalAmount
+     *
+     * @return PaymentIntent
+     */
+    public function setOriginalAmount(float $originalAmount): PaymentIntent
+    {
+        $this->originalAmount = $originalAmount;
         return $this;
     }
 
@@ -395,6 +438,18 @@ class PaymentIntent extends AbstractBase
         return $this;
     }
 
+    public function getConversionQuoteId(): string
+    {
+        return $this->conversionQuoteId ?? '';
+    }
+
+    /** @param string|null $conversionQuoteId */
+    public function setConversionQuoteId($conversionQuoteId = null): PaymentIntent
+    {
+        $this->conversionQuoteId = $conversionQuoteId;
+        return $this;
+    }
+
     /**
      * @return string
      */
@@ -438,7 +493,10 @@ class PaymentIntent extends AbstractBase
      */
     public function getBaseCurrency(): string
     {
-        return $this->baseCurrency ?? '';
+        if ($this->baseCurrency !== null && $this->baseCurrency !== '') {
+            return $this->baseCurrency;
+        }
+        return $this->originalCurrency ?? '';
     }
 
     /**
@@ -449,6 +507,28 @@ class PaymentIntent extends AbstractBase
     public function setBaseCurrency(string $baseCurrency): PaymentIntent
     {
         $this->baseCurrency = $baseCurrency;
+        return $this;
+    }
+
+    /**
+     * @return string
+     */
+    public function getOriginalCurrency(): string
+    {
+        if ($this->originalCurrency !== null && $this->originalCurrency !== '') {
+            return $this->originalCurrency;
+        }
+        return $this->baseCurrency ?? '';
+    }
+
+    /**
+     * @param string $originalCurrency
+     *
+     * @return PaymentIntent
+     */
+    public function setOriginalCurrency(string $originalCurrency): PaymentIntent
+    {
+        $this->originalCurrency = $originalCurrency;
         return $this;
     }
 

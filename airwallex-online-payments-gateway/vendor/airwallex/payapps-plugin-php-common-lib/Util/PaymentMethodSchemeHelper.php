@@ -51,7 +51,9 @@ class PaymentMethodSchemeHelper
             if ($name === 'googlepay' || $name === 'applepay' || $name === 'card') {
                 $mode = $activePaymentMethodTypeItem->getTransactionMode();
                 foreach ($activePaymentMethodTypeItem->getCardSchemes() as $scheme) {
-                    $schemes[$name][$mode][] = $scheme['name'];
+                    if (is_array($scheme) && isset($scheme['name']) && is_string($scheme['name']) && $scheme['name'] !== '') {
+                        $schemes[$name][$mode][] = $scheme['name'];
+                    }
                 }
             }
         }

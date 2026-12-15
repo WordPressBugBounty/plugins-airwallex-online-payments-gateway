@@ -2,8 +2,8 @@
 Contributors: airwallex
 Tags: airwallex, payments, credit card, woocommerce, subscriptions
 Requires at least: 5.3
-Tested up to: 7.1
-Stable tag: 1.40.0
+Tested up to: 7.2
+Stable tag: 1.41.0
 Requires PHP: 7.4
 License: GPLv3
 License URI: https://www.gnu.org/licenses/gpl-3.0.html
@@ -68,6 +68,15 @@ The non-compressed javascript files can be found under the ```assets/js``` folde
 We use the [@wordpress/scripts](https://developer.wordpress.org/block-editor/reference-guides/packages/packages-scripts/) as our build tool.
 
 == Changelog ==
+
+= 1.41.0 =
+* Release Date - 9 Dec 2026 *
+
+* Add - Automatic webhook provisioning, verification, and cleanup for connected Airwallex accounts
+* Add - Automatic Payment Intent order type detection from order line items
+* Enhancement - Faster and more stable Express Checkout (Apple Pay & Google Pay)
+* Fix - Improved WordPress Multisite support for payment pages, webhooks, locales, and asset loading
+* Fix - Preserved WooCommerce Subscriptions retry state on failed renewals and improved gateway error messaging
 
 = 1.40.0 =
 * Release Date - 16 Nov 2026 *

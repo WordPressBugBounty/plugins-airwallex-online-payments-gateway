@@ -244,7 +244,7 @@ trait FunnelKitPricingTrait {
 		try {
 			$calculated = \WooFunnels_UpStroke_Dynamic_Shipping::instance()->calculate_dynamic_shipping( $products, array( $country, $state, $city, $postcode ), $existing, $parentOrder );
 		} catch ( Exception $e ) {
-			LogService::getInstance()->error( 'Upsell shipping could not be calculated: ' . $e->getMessage() );
+			LogService::getInstance()->error( 'Failed to calculate upsell shipping.', LogService::exceptionMetadata( $e, is_callable( array( $parentOrder, 'get_id' ) ) ? array( 'order_id' => $parentOrder->get_id() ) : array() ) );
 			return null;
 		}
 		if ( ! is_array( $calculated ) ) {

@@ -48,28 +48,15 @@ export const createQuote = (
     }) as JQuery.jqXHR<QuoteResponse>;
 };
 
-export const updateOrderStatusAfterPaymentDecline = (
-	orderId: string | number,
-): JQuery.jqXHR<UpdateOrderStatusResponse> => {
-	return $.ajax({
-		url: awxCommonData.updateOrderStatusAfterPaymentDecline.url + '&security=' + awxCommonData.updateOrderStatusAfterPaymentDecline.nonce + "&order_id=" + orderId,
-		method: 'GET',
-		dataType: 'json'
-	}) as JQuery.jqXHR<UpdateOrderStatusResponse>;
-}
+const commonAjax = <T>(key: 'updateOrderStatusAfterPaymentDecline' | 'getCardData' | 'getApmData', fallback: unknown, extraQuery = ''): JQuery.jqXHR<T> => {
+	const cfg = typeof awxCommonData !== 'undefined' ? awxCommonData?.[key] : undefined;
+	if (!cfg?.url) return $.Deferred().resolve(fallback).promise() as unknown as JQuery.jqXHR<T>;
+	return $.ajax({ url: cfg.url + '&security=' + cfg.nonce + extraQuery, method: 'GET', dataType: 'json' }) as JQuery.jqXHR<T>;
+};
 
-export const getCardData = (): JQuery.jqXHR<CardDataResponse> => {
-    return $.ajax({
-        url: awxCommonData.getCardData.url + '&security=' + awxCommonData.getCardData.nonce,
-        method: 'GET',
-        dataType: 'json'
-    }) as JQuery.jqXHR<CardDataResponse>;
-}
+export const updateOrderStatusAfterPaymentDecline = (orderId: string | number): JQuery.jqXHR<UpdateOrderStatusResponse> =>
+	commonAjax('updateOrderStatusAfterPaymentDecline', { success: false }, '&order_id=' + orderId);
 
-export const getApmData = (): JQuery.jqXHR<ApmDataResponse> => {
-    return $.ajax({
-        url: awxCommonData.getApmData.url + '&security=' + awxCommonData.getApmData.nonce,
-        method: 'GET',
-        dataType: 'json'
-    }) as JQuery.jqXHR<ApmDataResponse>;
-}
+export const getCardData = (): JQuery.jqXHR<CardDataResponse> => commonAjax('getCardData', { data: {} });
+
+export const getApmData = (): JQuery.jqXHR<ApmDataResponse> => commonAjax('getApmData', { data: {} });

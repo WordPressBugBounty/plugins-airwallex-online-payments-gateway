@@ -32,7 +32,7 @@ switch ($airwallexAlertType ?? '') {
 ?>
 
 <div class="<?php echo esc_attr(!empty($airwallexAlertTitle) ? 'wc-airwallex-alert-box-with-title' : 'wc-airwallex-alert-box') ?> <?php echo esc_attr( $airwallexAlertBoxClass ); ?> <?php echo esc_attr($airwallexAlertAdditionalClass ?? ''); ?>" style="display: none;">
-    <div class="wc-airwallex-alert-box-icon"><img src="<?php echo esc_url( AIRWALLEX_PLUGIN_URL . '/assets/images/' . $airwallexAlertBoxIcon ); ?>"></img></div>
+    <div class="wc-airwallex-alert-box-icon"><img src="<?php echo esc_url( \Airwallex\Services\PluginHelper::getPluginUrl( 'assets/images/' . $airwallexAlertBoxIcon ) ); ?>"></img></div>
     <div class="wc-airwallex-alert-box-content">
         <?php if (!empty($airwallexAlertTitle)) : ?>
             <p style="font-weight: bold;"><?php echo esc_html($airwallexAlertTitle); ?></p>

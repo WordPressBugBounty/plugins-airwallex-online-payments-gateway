@@ -1,8 +1,6 @@
 <?php
 namespace Airwallex\Struct;
 
-use Airwallex\Services\LogService;
-
 abstract class AbstractBase {
 	public function __construct( $dataArray = null ) {
 		if ( is_array( $dataArray ) ) {
@@ -16,8 +14,6 @@ abstract class AbstractBase {
 			$methodName = 'set' . ucfirst( $fieldName );
 			if ( method_exists( $this, $methodName ) ) {
 				$this->{$methodName}( $fieldValue );
-			} else {
-				LogService::getInstance()->debug( __METHOD__ . " field {$fieldName} not found in " . get_called_class() );
 			}
 		}
 	}

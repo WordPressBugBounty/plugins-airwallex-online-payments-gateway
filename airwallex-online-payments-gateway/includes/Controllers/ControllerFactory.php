@@ -5,21 +5,21 @@ namespace Airwallex\Controllers;
 defined( 'ABSPATH' ) || exit();
 
 class ControllerFactory {
-    private static $quoteController;
-    private static $orderController;
-    private static $paymentConsentController;
-    private static $paymentSessionController;
-    private static $connectionFlowController;
-    private static $airwallexController;
-    private static $gatewaySettingsController;
-    private static $checkoutFunnelController;
+    private static ?QuoteController $quoteController = null;
+    private static ?OrderController $orderController = null;
+    private static ?PaymentConsentController $paymentConsentController = null;
+    private static ?PaymentSessionController $paymentSessionController = null;
+    private static ?ConnectionFlowController $connectionFlowController = null;
+    private static ?AirwallexController $airwallexController = null;
+    private static ?GatewaySettingsController $gatewaySettingsController = null;
+    private static ?CheckoutFunnelController $checkoutFunnelController = null;
 
     /**
      * Get QuoteController instance
      * 
      * @return QuoteController
      */
-    public static function createQuoteController() {
+    public static function createQuoteController(): QuoteController {
         if (self::$quoteController) {
             return self::$quoteController;
         }
@@ -32,7 +32,7 @@ class ControllerFactory {
      * 
      * @param QuoteController $quoteController
      */
-    public static function setQuoteController($quoteController) {
+    public static function setQuoteController($quoteController): void {
         self::$quoteController = $quoteController;
     }
 
@@ -41,7 +41,7 @@ class ControllerFactory {
      * 
      * @return OrderController
      */
-    public static function createOrderController() {
+    public static function createOrderController(): OrderController {
         if (self::$orderController) {
             return self::$orderController;
         }
@@ -54,7 +54,7 @@ class ControllerFactory {
      * 
      * @param OrderController $orderController
      */
-    public static function setOrderController($orderController) {
+    public static function setOrderController($orderController): void {
         self::$orderController = $orderController;
     }
 
@@ -63,7 +63,7 @@ class ControllerFactory {
      * 
      * @return PaymentConsentController
      */
-    public static function createPaymentConsentController() {
+    public static function createPaymentConsentController(): PaymentConsentController {
         if (self::$paymentConsentController) {
             return self::$paymentConsentController;
         }
@@ -76,7 +76,7 @@ class ControllerFactory {
      * 
      * @param PaymentConsentController $paymentConsentController
      */
-    public static function setPaymentConsentController($paymentConsentController) {
+    public static function setPaymentConsentController($paymentConsentController): void {
         self::$paymentConsentController = $paymentConsentController;
     }
 
@@ -85,7 +85,7 @@ class ControllerFactory {
      * 
      * @return PaymentSessionController
      */
-    public static function createPaymentSessionController() {
+    public static function createPaymentSessionController(): PaymentSessionController {
         if (self::$paymentSessionController) {
             return self::$paymentSessionController;
         }
@@ -98,7 +98,7 @@ class ControllerFactory {
      * 
      * @param PaymentSessionController $paymentSessionController
      */
-    public static function setPaymentSessionController($paymentSessionController) {
+    public static function setPaymentSessionController($paymentSessionController): void {
         self::$paymentSessionController = $paymentSessionController;
     }
 
@@ -107,7 +107,7 @@ class ControllerFactory {
      * 
      * @return ConnectionFlowController
      */
-    public static function createConnectionFlowController() {
+    public static function createConnectionFlowController(): ConnectionFlowController {
         if (self::$connectionFlowController) {
             return self::$connectionFlowController;
         }
@@ -120,7 +120,7 @@ class ControllerFactory {
      * 
      * @param ConnectionFlowController $connectionFlowController
      */
-    public static function setConnectionFlowController($connectionFlowController) {
+    public static function setConnectionFlowController($connectionFlowController): void {
         self::$connectionFlowController = $connectionFlowController;
     }
 
@@ -129,7 +129,7 @@ class ControllerFactory {
      * 
      * @return AirwallexController
      */
-    public static function createAirwallexController() {
+    public static function createAirwallexController(): AirwallexController {
         if (self::$airwallexController) {
             return self::$airwallexController;
         }
@@ -142,7 +142,7 @@ class ControllerFactory {
      * 
      * @param AirwallexController $airwallexController
      */
-    public static function setAirwallexController($airwallexController) {
+    public static function setAirwallexController($airwallexController): void {
         self::$airwallexController = $airwallexController;
     }
 
@@ -151,7 +151,7 @@ class ControllerFactory {
      * 
      * @return GatewaySettingsController
      */
-    public static function createGatewaySettingsController() {
+    public static function createGatewaySettingsController(): GatewaySettingsController {
         if (self::$gatewaySettingsController) {
             return self::$gatewaySettingsController;
         }
@@ -164,7 +164,7 @@ class ControllerFactory {
      * 
      * @param GatewaySettingsController $gatewaySettingsController
      */
-    public static function setGatewaySettingsController($gatewaySettingsController) {
+    public static function setGatewaySettingsController($gatewaySettingsController): void {
         self::$gatewaySettingsController = $gatewaySettingsController;
     }
 
@@ -173,7 +173,7 @@ class ControllerFactory {
      *
      * @return CheckoutFunnelController
      */
-    public static function createCheckoutFunnelController() {
+    public static function createCheckoutFunnelController(): CheckoutFunnelController {
         if ( self::$checkoutFunnelController ) {
             return self::$checkoutFunnelController;
         }

@@ -17,9 +17,26 @@ class StringHelper
         $str = trim((string)$value);
 
         if ($maxLength !== null) {
-            return $useMultibyte ? mb_substr($str, 0, $maxLength) : substr($str, 0, $maxLength);
+            if (!$useMultibyte) {
+                return substr($str, 0, $maxLength);
+            }
+            return function_exists('mb_substr')
+                ? mb_substr($str, 0, $maxLength, 'UTF-8')
+                : self::truncateUtf8Fallback($str, (int)$maxLength);
         }
 
         return $str;
+    }
+
+    private static function truncateUtf8Fallback(string $str, int $maxLength): string
+    {
+        if ($maxLength <= 0 || $str === '') {
+            return '';
+        }
+        if (preg_match('//u', $str) !== 1) {
+            return substr($str, 0, $maxLength);
+        }
+        $chars = preg_split('//u', $str, $maxLength + 1, PREG_SPLIT_NO_EMPTY);
+        return is_array($chars) ? implode('', array_slice($chars, 0, $maxLength)) : substr($str, 0, $maxLength);
     }
 }

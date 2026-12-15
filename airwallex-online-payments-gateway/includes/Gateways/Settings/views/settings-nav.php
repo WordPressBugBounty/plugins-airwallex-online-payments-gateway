@@ -12,13 +12,13 @@ $airwallexCurrentIdx      = 0;
 $airwallexActiveTabExist  = false;
 ?>
 <div class="wc-airwallex-settings-logo">
-	<img class="airwallex-logo" src="<?php echo esc_attr(AIRWALLEX_PLUGIN_URL . '/assets/images/logo.svg'); ?>"/>
+	<img class="airwallex-logo" src="<?php echo esc_attr( \Airwallex\Services\PluginHelper::getPluginUrl( 'assets/images/logo.svg' ) ); ?>"/>
 	<span id="awx-account-connected" style="display: none; padding: 3px 8px; font-weight:bold; border-radius:3px; background-color:#E0F7E7">Connected</span>
 	<span id="awx-account-not-connected" style="display: none; padding: 3px 8px; font-weight:bold; border-radius:3px; background-color:#FFADAD">Not Connected</span>
 </div>
 <div class="wc-airwallex-connect-wrapper" style="display: <?php echo esc_attr( $this->isConnected() ? 'none' : 'block' ); ?>;">
 	<div class="wc-airwallex-connect-banner">
-		<img class="airwallex-rocket" src="<?php echo esc_attr(AIRWALLEX_PLUGIN_URL . '/assets/images/airwallex_rocket.svg'); ?>" />
+		<img class="airwallex-rocket" src="<?php echo esc_attr( \Airwallex\Services\PluginHelper::getPluginUrl( 'assets/images/airwallex_rocket.svg' ) ); ?>" />
 		<div class="wc-airwallex-connect-banner-text">
 			<div style="font-weight: 700; font-size: 1.3em; margin-bottom: 5px"><?php esc_html_e('Activate your Airwallex plug-in', 'airwallex-online-payments-gateway'); ?></div>
 			<div><?php esc_html_e('Before you can receive payments with Airwallex, you need to connect your Airwallex account.', 'airwallex-online-payments-gateway'); ?></div>

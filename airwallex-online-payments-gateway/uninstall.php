@@ -16,9 +16,12 @@ if ( ! defined( 'WP_UNINSTALL_PLUGIN' ) ) {
  */
 if ( defined( 'WC_REMOVE_ALL_DATA' ) && true === WC_REMOVE_ALL_DATA ) {
 	// Pages.
-	wp_trash_post( get_option( 'airwallex_payment_method_card_page_id' ) );
-	wp_trash_post( get_option( 'airwallex_payment_method_wechat_page_id' ) );
-	wp_trash_post( get_option( 'airwallex_payment_method_all_page_id' ) );
+	foreach ( array( 'airwallex_payment_method_card_page_id', 'airwallex_payment_method_wechat_page_id', 'airwallex_payment_method_all_page_id' ) as $airwallex_page_option ) {
+		$airwallex_page_id = (int) get_option( $airwallex_page_option, 0 );
+		if ( $airwallex_page_id > 0 ) {
+			wp_trash_post( $airwallex_page_id );
+		}
+	}
 
 	// Delete options.
 	delete_option( 'airwallex_client_id' );
@@ -41,6 +44,7 @@ if ( defined( 'WC_REMOVE_ALL_DATA' ) && true === WC_REMOVE_ALL_DATA ) {
 	delete_option( 'airwallex-online-payments-gatewayairwallex_card_settings' );
 	delete_option( 'airwallex-online-payments-gatewayairwallex_wechat_settings' );
 	delete_option( 'airwallex_do_remote_logging' );
+	delete_option( 'airwallex_installation_id' );
 
 	// Clear any cached data that has been removed.
 	wp_cache_flush();

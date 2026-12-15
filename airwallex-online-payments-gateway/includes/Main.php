@@ -10,7 +10,7 @@ use Airwallex\Gateways\Card;
 use Airwallex\Gateways\GatewayFactory;
 use Airwallex\Gateways\Main as MainGateway;
 use Airwallex\Gateways\WeChat;
-use Airwallex\PayappsPlugin\CommonLibrary\Cache\CacheManager;
+use Airwallex\PayappsPlugin\CommonLibrary\Gateway\PluginService\Log as RemoteLog;
 use Airwallex\Services\CacheService;
 use Airwallex\Services\LogService;
 use Airwallex\Services\OrderService;
@@ -26,12 +26,15 @@ use Airwallex\Gateways\Settings\AccountsSettings;
 use Airwallex\Gateways\Settings\AdminSettings;
 use Airwallex\Gateways\Settings\APISettings;
 use Airwallex\Gateways\Settings\RoutingSettings;
+use Airwallex\Services\PluginHelper;
 use Airwallex\Services\Util;
+use Airwallex\Services\WebhookProvisioningService;
 use Airwallex\Gateways\Blocks\AirwallexKlarnaWCBlockSupport;
 use Airwallex\Gateways\Klarna;
 use Airwallex\Gateways\Afterpay;
 use Exception;
 use WC_Order;
+use WP_Post;
 use Automattic\WooCommerce\Blocks\Payments\PaymentMethodRegistry;
 use Airwallex\Controllers\ControllerFactory;
 use Airwallex\Gateways\Blocks\AirwallexPOSWCBlockSupport;
@@ -52,16 +55,16 @@ class Main {
 
 	const AWX_PAGE_ID_CACHE_KEY = 'airwallex_page_ids';
 
-	public static $instance;
+	public static ?self $instance = null;
 
-	public static function getInstance() {
+	public static function getInstance(): self {
 		if ( ! isset( self::$instance ) ) {
 			self::$instance = new self();
 		}
 		return self::$instance;
 	}
 
-	public static function getInstanceKey() {
+	public static function getInstanceKey(): string {
 		return md5( AUTH_KEY );
 	}
 
@@ -71,6 +74,7 @@ class Main {
 		$this->registerCron();
 		$this->registerExpressCheckoutButtons();
 		$this->noticeApiKeyMissing();
+		$this->noticeWebhookConfigurationFailed();
 		$this->registerAjax();
 	}
 
@@ -101,6 +105,7 @@ class Main {
 		add_action('wc_ajax_airwallex_get_estimated_cart_details', [ControllerFactory::createOrderController(), 'getEstimatedCartDetail']);
 		add_action('wc_ajax_airwallex_update_order_status_after_payment_decline', [ControllerFactory::createOrderController(), 'updateOrderStatusAfterPaymentDecline']);
 		add_action('wc_ajax_airwallex_checkout_funnel', [ControllerFactory::createCheckoutFunnelController(), 'track']);
+		add_action('wp_ajax_' . WebhookProvisioningService::ACTION_DISMISS_NOTICE, [ControllerFactory::createAirwallexController(), 'dismissWebhookNotice']);
 	}
 
 	public function initializeExpressCheckoutGuestSession() {
@@ -108,7 +113,7 @@ class Main {
 			return;
 		}
 		$gateway = ExpressCheckout::getInstance();
-		if ( 'yes' === $gateway->enabled && ( $gateway->isProduct() || is_cart() || is_checkout() || $gateway->isMiniCartEnabled() ) ) {
+		if ( 'yes' === $gateway->enabled && ( $gateway->isProduct() || is_cart() || PluginHelper::isCheckoutPage() || $gateway->isMiniCartEnabled() ) ) {
 			WC()->session->set_customer_session_cookie( true );
 		}
 	}
@@ -217,6 +222,51 @@ class Main {
 		);
 	}
 
+	public function noticeWebhookConfigurationFailed() {
+		if ( ! is_admin() || ( function_exists( 'wp_doing_ajax' ) && wp_doing_ajax() ) ) {
+			return;
+		}
+		add_action( 'admin_notices', array( $this, 'renderWebhookConfigurationNotice' ) );
+	}
+
+	public function renderWebhookConfigurationNotice() {
+		if ( function_exists( 'current_user_can' ) && ! current_user_can( 'manage_woocommerce' ) ) {
+			return;
+		}
+		if ( ! $this->isAirwallexSettingsPage() || APISettings::shouldSuppressWebhookNotice() ) {
+			return;
+		}
+		$dismissEnv = Util::normalizeEnvironment( Util::getEnvironment() );
+		$notice     = WebhookProvisioningService::getAdminNotice( $dismissEnv );
+		if ( null === $notice ) {
+			return;
+		}
+
+		$dismissiblePermanently = ! empty( $notice['dismissible_permanently'] );
+		$dismissUrl             = $dismissiblePermanently ? admin_url( 'admin-ajax.php' ) : '';
+		$dismissNonce           = $dismissiblePermanently && function_exists( 'wp_create_nonce' )
+			? wp_create_nonce( WebhookProvisioningService::NONCE_DISMISS_NOTICE )
+			: '';
+		$dismissAction          = WebhookProvisioningService::ACTION_DISMISS_NOTICE;
+		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only admin screen routing.
+		$section                = isset( $_GET['section'] ) && is_string( $_GET['section'] ) ? sanitize_text_field( wp_unslash( $_GET['section'] ) ) : '';
+		$targetUrl              = APISettings::ID !== $section
+			? admin_url( 'admin.php?page=wc-settings&tab=checkout&section=airwallex_general' )
+			: '';
+		$buttonText             = __( 'API Settings', 'airwallex-online-payments-gateway' );
+
+		include AIRWALLEX_PLUGIN_PATH . 'html/admin/webhook-notice.php';
+	}
+
+	private function isAirwallexSettingsPage(): bool {
+		// phpcs:disable WordPress.Security.NonceVerification.Recommended -- Read-only admin screen routing.
+		$page    = isset( $_GET['page'] ) && is_string( $_GET['page'] ) ? sanitize_text_field( wp_unslash( $_GET['page'] ) ) : '';
+		$tab     = isset( $_GET['tab'] ) && is_string( $_GET['tab'] ) ? sanitize_text_field( wp_unslash( $_GET['tab'] ) ) : '';
+		$section = isset( $_GET['section'] ) && is_string( $_GET['section'] ) ? sanitize_text_field( wp_unslash( $_GET['section'] ) ) : '';
+		// phpcs:enable WordPress.Security.NonceVerification.Recommended
+		return 'wc-settings' === $page && 'checkout' === $tab && 0 === strpos( $section, 'airwallex_' );
+	}
+
 	public function modifyRequestsForLogging( $url, $headers, &$data, $type, &$options ) {
 		if ( is_string( $url ) && false !== strpos( $url, 'airtracker/logs' ) && is_string( $data ) && '' !== $data ) {
 			$decoded = json_decode( $data, true );
@@ -232,7 +282,7 @@ class Main {
 				}
 			}
 		}
-		if ( ! $options['blocking'] && strpos( $url, 'airwallex' ) ) {
+		if ( is_array( $options ) && empty( $options['blocking'] ) && is_string( $url ) && false !== strpos( $url, 'airwallex' ) ) {
 			if ( class_exists('\WpOrg\Requests\Transport\Fsockopen') ) {
 				$options['transport'] = '\WpOrg\Requests\Transport\Fsockopen';
 			} else {
@@ -246,16 +296,6 @@ class Main {
 		add_filter(
 			'init',
 			function () {
-				register_post_status(
-					'airwallex-issue',
-					array(
-						'label'                     => __( 'Airwallex Issue', 'airwallex-online-payments-gateway' ),
-						'public'                    => true,
-						'exclude_from_search'       => false,
-						'show_in_admin_all_list'    => true,
-						'show_in_admin_status_list' => true,
-					)
-				);
 				register_post_status(
 					'wc-airwallex-pending',
 					array(
@@ -273,7 +313,6 @@ class Main {
 			'wc_order_statuses',
 			function ( $statusList ) {
 				$statusList['wc-airwallex-pending'] = __( 'Airwallex Pending', 'airwallex-online-payments-gateway' );
-				$statusList['airwallex-issue']      = __( 'Airwallex Issue', 'airwallex-online-payments-gateway' );
 				return $statusList;
 			}
 		);
@@ -305,10 +344,12 @@ class Main {
 	 * @return array  Menu item list exclude airwallex payment pages
 	 */
 	public function excludePagesFromMenu( $items ) {
-		$cacheService   = CacheManager::getInstance();
-		$excludePageIds = explode( ',', (string) $cacheService->get( self::AWX_PAGE_ID_CACHE_KEY ) );
+		if ( ! is_array( $items ) ) {
+			return $items;
+		}
+		$excludePageIds = array_filter( explode( ',', (string) CacheService::getInstance()->get( self::AWX_PAGE_ID_CACHE_KEY ) ) );
 		foreach ( $items as $key => $item ) {
-			if ( in_array( strval( $item->object_id ), $excludePageIds, true ) ) {
+			if ( is_object( $item ) && isset( $item->object_id ) && in_array( strval( $item->object_id ), $excludePageIds, true ) ) {
 				unset( $items[ $key ] );
 			}
 		}
@@ -319,23 +360,29 @@ class Main {
 	/**
 	 * Exclude airwallex payment pages from default menu
 	 *
-	 * @param  array $exclude_array An array of page IDs to exclude.
+	 * @param  array $excludeArray An array of page IDs to exclude.
 	 * @return array Page list exclude airwallex payment pages
 	 */
 	public function excludePagesFromList( $excludeArray ) {
-		$cacheService   = CacheService::getInstance();
-		$excludePageIds = explode( ',', (string) $cacheService->get( self::AWX_PAGE_ID_CACHE_KEY ) );
-		if ( is_array( $excludePageIds ) ) {
-			$excludeArray += $excludePageIds;
-		}
-
-		return $excludeArray;
+		$excludePageIds = array_filter( explode( ',', (string) CacheService::getInstance()->get( self::AWX_PAGE_ID_CACHE_KEY ) ) );
+		return is_array( $excludeArray ) ? array_merge( $excludeArray, $excludePageIds ) : $excludePageIds;
 	}
 
 	/**
 	 * Create pages that the plugin relies on, storing page IDs in variables.
 	 */
 	public function createPages() {
+		if ( ! ( function_exists( 'is_admin' ) && is_admin() ) ) {
+			$existingIds = array(
+				(int) get_option( 'airwallex_payment_method_card_page_id', 0 ),
+				(int) get_option( 'airwallex_payment_method_wechat_page_id', 0 ),
+				(int) get_option( 'airwallex_payment_method_all_page_id', 0 ),
+			);
+			if ( ! in_array( 0, $existingIds, true ) && (string) CacheService::getInstance()->get( self::AWX_PAGE_ID_CACHE_KEY ) === implode( ',', $existingIds ) ) {
+				return;
+			}
+		}
+
 		// Set the locale to the store locale to ensure pages are created in the correct language.
 		wc_switch_to_site_locale();
 
@@ -390,11 +437,18 @@ class Main {
 	 * @param WP_Post $post        The current post object.
 	 */
 	public function addDisplayPostStates( $post_states, $post ) {
-		if ( get_option( 'airwallex_payment_method_card_page_id' ) === strval( $post->ID ) ) {
+		if ( ! is_array( $post_states ) ) {
+			$post_states = array();
+		}
+		if ( ! is_object( $post ) || ! isset( $post->ID ) ) {
+			return $post_states;
+		}
+		$postId = strval( $post->ID );
+		if ( (string) get_option( 'airwallex_payment_method_card_page_id' ) === $postId ) {
 			$post_states['awx_page_for_card_method'] = __( 'Airwallex - Cards', 'airwallex-online-payments-gateway' );
-		} elseif ( get_option( 'airwallex_payment_method_wechat_page_id' ) === strval( $post->ID ) ) {
+		} elseif ( (string) get_option( 'airwallex_payment_method_wechat_page_id' ) === $postId ) {
 			$post_states['awx_page_for_wechat_method'] = __( 'Airwallex - WeChat Pay', 'airwallex-online-payments-gateway' );
-		} elseif ( get_option( 'airwallex_payment_method_all_page_id' ) === strval( $post->ID ) ) {
+		} elseif ( (string) get_option( 'airwallex_payment_method_all_page_id' ) === $postId ) {
 			$post_states['awx_page_for_all_method'] = __( 'Airwallex - All Payment Methods', 'airwallex-online-payments-gateway' );
 		}
 
@@ -403,13 +457,18 @@ class Main {
 
 	public function addPluginSettingsLink( $links ) {
 		$settingsLink = '<a href="' . admin_url( 'admin.php?page=wc-settings&tab=checkout&section=airwallex_general' ) . '">' . __( 'Airwallex API settings', 'airwallex-online-payments-gateway' ) . '</a>';
-		array_unshift( $links, $settingsLink );
+		if ( is_array( $links ) ) {
+			array_unshift( $links, $settingsLink );
+		}
 		return $links;
 	}
 
 	public function addPaymentGateways( $gateways ) {
+		if ( ! is_array( $gateways ) ) {
+			$gateways = array();
+		}
 		// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.MissingUnslash,WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Only used for a strpos() substring check against a known literal; no sink.
-		if (!empty($_SERVER['REQUEST_URI']) && strpos( wp_unslash( $_SERVER['REQUEST_URI'] ), '/wp-json/wc-admin/settings/payments/providers') !== false) {
+		if ( ! empty( $_SERVER['REQUEST_URI'] ) && is_string( $_SERVER['REQUEST_URI'] ) && strpos( wp_unslash( $_SERVER['REQUEST_URI'] ), '/wp-json/wc-admin/settings/payments/providers' ) !== false ) {
 			$gateways[] = AirwallexOnboardingPaymentGateway::class;
 			return $gateways;
 		}
@@ -451,6 +510,14 @@ class Main {
 	 */
 	private function handleStatusChangeForCard( $statusTo, $order ) {
 		$cardGateway = Card::getInstance();
+		if ( $cardGateway->is_capture_immediately() ) {
+			return;
+		}
+		$triggerStatus = $cardGateway->get_option( 'capture_trigger_order_status' );
+		if ( $statusTo !== $triggerStatus && 'wc-' . $statusTo !== $triggerStatus ) {
+			return;
+		}
+
 		$paymentIntentId = $order->get_meta(OrderService::META_KEY_INTENT_ID);
 		if ( empty( $paymentIntentId ) ) {
 			return;
@@ -460,7 +527,7 @@ class Main {
 			/** @var StructPaymentIntent $paymentIntent */
 			$paymentIntent = (new RetrievePaymentIntent())->setPaymentIntentId($paymentIntentId)->send();
 		} catch (Exception $e) {
-			LogService::getInstance()->error(__METHOD__ . ' fetch intent failed: ' . $e->getMessage());
+			LogService::getInstance()->error( 'Failed to retrieve payment intent on order status change.', LogService::exceptionMetadata( $e, array( 'order_id' => $order->get_id(), 'payment_intent_id' => $paymentIntentId ) ) );
 			return;
 		}
 
@@ -470,28 +537,34 @@ class Main {
 			return;
 		}
 
-		if ( $cardGateway->is_capture_immediately() ) {
-			return;
-		}
-
-		if ( $statusTo === $cardGateway->get_option( 'capture_trigger_order_status' ) || 'wc-' . $statusTo === $cardGateway->get_option( 'capture_trigger_order_status' ) ) {
-			try {
-				if ( ! $cardGateway->is_captured( $order ) ) {
-					$cardGateway->capture( $order );
-				} else {
-					LogService::getInstance()->debug( 'skip capture by status change because order is already captured', [
-						'order_id' => $order->get_id(),
-						'transaction_id' => $order->get_transaction_id(),
-					] );
-				}
-			} catch ( Exception $e ) {
-				LogService::getInstance()->error( 'capture by status error', $e->getMessage() );
-				$order->add_order_note( 'ERROR: ' . $e->getMessage() );
+		try {
+			if ( ! $cardGateway->is_captured( $order ) ) {
+				$cardGateway->capture( $order );
+			} else {
+				LogService::getInstance()->debug( 'skip capture by status change because order is already captured', [
+					'order_id' => $order->get_id(),
+					'transaction_id' => $order->get_transaction_id(),
+				] );
 			}
+		} catch ( Exception $e ) {
+			LogService::getInstance()->error(
+				'Order status change capture failed.',
+				LogService::exceptionMetadata(
+					$e,
+					array(
+						'order_id'          => $order->get_id(),
+						'payment_intent_id' => (string) $order->get_transaction_id(),
+					)
+				),
+				'',
+				RemoteLog::ON_PAYMENT_CAPTURE_ERROR
+			);
+			$order->add_order_note( 'ERROR: ' . $e->getMessage() );
 		}
 	}
 
 	public function registerScripts() {
+		$pluginUrl = PluginHelper::getPluginUrl();
 		// register all the scripts and styles
 		$awxHost = Util::getCheckoutUIEnvHost( Util::getEnvironment() );
 		wp_register_script(
@@ -503,49 +576,49 @@ class Main {
 		);
 		wp_register_script(
 			'airwallex-common-js',
-			AIRWALLEX_PLUGIN_URL . '/assets/js/airwallex-local.js',
+			$pluginUrl . '/assets/js/airwallex-local.js',
 			['jquery'],
 			AIRWALLEX_VERSION,
 			true
 		);
 		wp_register_script(
 			'airwallex-lpm-js', 
-			AIRWALLEX_PLUGIN_URL . '/build/airwallex-lpm.min.js', 
+			$pluginUrl . '/build/airwallex-lpm.min.js', 
 			['airwallex-common-js', 'airwallex-lib-js'],
 			AIRWALLEX_VERSION,
 			true
 		);
 		wp_register_script(
 			'airwallex-card-js',
-			AIRWALLEX_PLUGIN_URL . '/build/airwallex-card.min.js',
+			$pluginUrl . '/build/airwallex-card.min.js',
 			['airwallex-common-js', 'airwallex-lib-js'],
 			AIRWALLEX_VERSION,
 			true
 		);
 		wp_register_script(
 			'airwallex-apm-js',
-			AIRWALLEX_PLUGIN_URL . '/build/airwallex-apm.min.js',
+			$pluginUrl . '/build/airwallex-apm.min.js',
 			['airwallex-common-js', 'airwallex-lib-js'],
 			AIRWALLEX_VERSION,
 			true
 		);
 		wp_register_script(
 			'airwallex-redirect-js',
-			AIRWALLEX_PLUGIN_URL . '/build/airwallex-redirect.min.js',
+			$pluginUrl . '/build/airwallex-redirect.min.js',
 			['airwallex-common-js', 'airwallex-lib-js'],
 			AIRWALLEX_VERSION,
 			true
 		);
 		wp_register_script(
 			'airwallex-express-checkout',
-			AIRWALLEX_PLUGIN_URL . '/build/airwallex-express-checkout.min.js',
+			$pluginUrl . '/build/airwallex-express-checkout.min.js',
 			['airwallex-common-js', 'airwallex-lib-js', 'jquery'],
 			AIRWALLEX_VERSION,
 			true
 		);
 		wp_register_script(
 			'airwallex-js-logging-js',
-			AIRWALLEX_PLUGIN_URL . '/assets/js/jsnlog.js',
+			$pluginUrl . '/assets/js/jsnlog.js',
 			[],
 			AIRWALLEX_VERSION,
 			false
@@ -553,19 +626,19 @@ class Main {
 
 		wp_register_style(
 			'airwallex-css',
-			AIRWALLEX_PLUGIN_URL . '/assets/css/airwallex-checkout.css',
+			$pluginUrl . '/assets/css/airwallex-checkout.css',
 			[],
 			AIRWALLEX_VERSION
 		);
 		wp_register_style(
 			'airwallex-redirect-element-css',
-			AIRWALLEX_PLUGIN_URL . '/assets/css/airwallex.css',
+			$pluginUrl . '/assets/css/airwallex.css',
 			[],
 			AIRWALLEX_VERSION
 		);
 		wp_register_style(
 			'airwallex-block-css',
-			AIRWALLEX_PLUGIN_URL . '/assets/css/airwallex-checkout-blocks.css',
+			$pluginUrl . '/assets/css/airwallex-checkout-blocks.css',
 			[],
 			AIRWALLEX_VERSION
 		);
@@ -583,29 +656,20 @@ class Main {
 	 *
 	 * @return array|null array{order: \WC_Order, order_id: int, order_key: string}
 	 */
-	private function authorizedOrderPayOrder() {
+	public function authorizedOrderPayOrder(): ?array {
 		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- WooCommerce-controlled query var on the order-pay endpoint; value is compared against a known literal.
 		if ( ! isset( $_GET['pay_for_order'] ) || 'true' !== $_GET['pay_for_order'] ) {
 			return null;
 		}
 		global $wp;
-		$order_id = isset( $wp->query_vars['order-pay'] ) ? (int) $wp->query_vars['order-pay'] : 0;
+		$order_id = ( is_object( $wp ) && isset( $wp->query_vars['order-pay'] ) ) ? (int) $wp->query_vars['order-pay'] : 0;
 		if ( ! $order_id ) {
 			return null;
 		}
 		// phpcs:ignore WordPress.Security.NonceVerification.Recommended,WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- WooCommerce-controlled query var on the order-pay endpoint; wc_clean() sanitizes the value but the sniff doesn't recognize it.
-		$orderKey = isset( $_GET['key'] ) ? wc_clean( wp_unslash( $_GET['key'] ) ) : '';
-		if ( ! is_string( $orderKey ) || '' === $orderKey ) {
-			return null;
-		}
-		$order = wc_get_order( $order_id );
-		if ( ! is_a( $order, 'WC_Order' ) || ! hash_equals( (string) $order->get_order_key(), $orderKey ) ) {
-			return null;
-		}
-		$orderUserId   = (int) $order->get_customer_id( '' );
-		$currentUserId = get_current_user_id();
-		if ( ( $orderUserId > 0 && ( $currentUserId <= 0 || $orderUserId !== $currentUserId ) )
-			|| ! current_user_can( 'pay_for_order', $order_id ) ) {
+		$orderKey = isset( $_GET['key'] ) && is_string( $_GET['key'] ) ? wc_clean( wp_unslash( $_GET['key'] ) ) : '';
+		$order    = is_string( $orderKey ) && '' !== $orderKey ? wc_get_order( $order_id ) : false;
+		if ( ! Util::canPayOrder( $order, is_string( $orderKey ) ? $orderKey : '', true ) ) {
 			return null;
 		}
 		return array(
@@ -666,11 +730,11 @@ class Main {
 		$commonScriptData['getExpressCheckoutData']['url'] = \WC_AJAX::get_endpoint('airwallex_get_express_checkout_data');
 		$commonScriptData['getExpressCheckoutData']['nonce'] = wp_create_nonce('wc-airwallex-get-express-checkout-data');
 		$commonScriptData['getExpressCheckoutData']['isProductPage'] = is_product() || wc_post_content_has_shortcode('product_page');
-		$commonScriptData['getExpressCheckoutData']['isCheckout'] = is_checkout();
+		$commonScriptData['getExpressCheckoutData']['isCheckout'] = PluginHelper::isCheckoutPage();
 		$commonScriptData['getExpressCheckoutData']['isVirtualProductPage'] = ExpressCheckout::getInstance()->isVirtualProductPage();
 		$commonScriptData['getExpressCheckoutData']['checkout'] = ExpressCheckout::getInstance()->getCheckoutDetail();
 		$commonScriptData['getExpressCheckoutData']['hasSubscriptionProduct'] = ExpressCheckout::getInstance()->hasSubscriptionProduct();
-		wp_add_inline_script( 'airwallex-common-js', 'var awxCommonData=' . wp_json_encode($commonScriptData), 'before' );
+		wp_add_inline_script( 'airwallex-common-js', 'var awxCommonData=' . wp_json_encode( $commonScriptData, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT ), 'before' );
 
 		$expressCheckout = ExpressCheckout::getInstance();
 		if ( $expressCheckout && $expressCheckout->shouldShowExpressCheckoutInMiniCart() ) {
@@ -685,16 +749,17 @@ class Main {
 			}
 
 			wp_localize_script( 'airwallex-express-checkout', 'awxMiniCartConfig', array(
-				'templateUrl'    => AIRWALLEX_PLUGIN_URL . '/templates/express-checkout-mini-cart.html',
+				'templateUrl'    => PluginHelper::getPluginUrl( 'templates/express-checkout-mini-cart.html' ),
 				'enabledMethods' => $enabledMethods,
 			) );
 		}
 	}
 
 	public function enqueueAdminScripts() {
+		$pluginUrl = PluginHelper::getPluginUrl();
 		wp_register_script(
 			'airwallex-admin-settings',
-			AIRWALLEX_PLUGIN_URL . '/assets/js/admin/airwallex-admin-settings.js',
+			$pluginUrl . '/assets/js/admin/airwallex-admin-settings.js',
 			['jquery'],
 			AIRWALLEX_VERSION,
 			true
@@ -702,7 +767,7 @@ class Main {
 		
 		wp_register_style(
 			'airwallex-admin-css',
-			AIRWALLEX_PLUGIN_URL . '/assets/css/airwallex-checkout-admin.css',
+			$pluginUrl . '/assets/css/airwallex-checkout-admin.css',
 			[],
 			AIRWALLEX_VERSION
 		);
@@ -746,7 +811,7 @@ class Main {
 	}
 
 	public function disableGatewayOrderPay($available_gateways) {
-		if ( is_wc_endpoint_url( 'order-pay' ) ) {
+		if ( is_array( $available_gateways ) && is_wc_endpoint_url( 'order-pay' ) ) {
 			unset( $available_gateways['airwallex_express_checkout'] );
 		}
 

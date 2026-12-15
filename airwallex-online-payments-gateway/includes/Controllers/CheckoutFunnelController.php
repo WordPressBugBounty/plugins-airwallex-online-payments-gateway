@@ -19,7 +19,7 @@ class CheckoutFunnelController {
 	const MAX_EVENTS_PER_SESSION = 200;
 	const MAX_SEEN_KEYS          = 50;
 
-	public function track() {
+	public function track(): void {
 		try {
 			$payload = $this->readPayload();
 			$nonce   = isset( $payload['security'] ) && is_string( $payload['security'] ) ? $payload['security'] : '';
@@ -77,7 +77,7 @@ class CheckoutFunnelController {
 	 * @param string $eventKey
 	 * @return bool
 	 */
-	protected function allowSessionEvent( $eventKey ) {
+	protected function allowSessionEvent( $eventKey ): bool {
 		try {
 			$now       = time();
 			$wcSession = ( function_exists( 'WC' ) && WC()->session && WC()->session->has_session() ) ? WC()->session : null;
@@ -109,7 +109,7 @@ class CheckoutFunnelController {
 		}
 	}
 
-	private function nextQuotaState( $state, $eventKey, $now ) {
+	private function nextQuotaState( $state, $eventKey, int $now ): ?array {
 		if ( ! is_array( $state ) || empty( $state['expires'] ) || (int) $state['expires'] <= $now ) {
 			$state = array(
 				'count'   => 0,
@@ -135,7 +135,7 @@ class CheckoutFunnelController {
 		);
 	}
 
-	private function readPayload() {
+	private function readPayload(): array {
 		$raw     = file_get_contents( 'php://input' ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
 		$decoded = is_string( $raw ) ? json_decode( $raw, true ) : null;
 		return is_array( $decoded ) ? $decoded : ( is_array( $_POST ) ? $_POST : array() ); // phpcs:ignore WordPress.Security.NonceVerification.Missing

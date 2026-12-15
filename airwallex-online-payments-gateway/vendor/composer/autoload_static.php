@@ -4,7 +4,7 @@
 
 namespace Composer\Autoload;
 
-class ComposerStaticInitace8638dc2491951697c7e546a95ebb9
+class ComposerStaticInitae33139cc18c955211b1721d56dcdbf6
 {
     public static $prefixLengthsPsr4 = array (
         'A' => 
@@ -90,6 +90,7 @@ class ComposerStaticInitace8638dc2491951697c7e546a95ebb9
         'Airwallex\\PayappsPlugin\\CommonLibrary\\Configuration\\PaymentMethodType\\Klarna' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/Configuration/PaymentMethodType/Klarna.php',
         'Airwallex\\PayappsPlugin\\CommonLibrary\\Configuration\\PaymentMethodType\\RedirectMethod' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/Configuration/PaymentMethodType/RedirectMethod.php',
         'Airwallex\\PayappsPlugin\\CommonLibrary\\Configuration\\Webhook' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/Configuration/Webhook.php',
+        'Airwallex\\PayappsPlugin\\CommonLibrary\\Exception\\PermissionException' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/Exception/PermissionException.php',
         'Airwallex\\PayappsPlugin\\CommonLibrary\\Exception\\RequestException' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/Exception/RequestException.php',
         'Airwallex\\PayappsPlugin\\CommonLibrary\\Exception\\UnauthorizedException' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/Exception/UnauthorizedException.php',
         'Airwallex\\PayappsPlugin\\CommonLibrary\\Gateway\\AWXClientAPI\\AbstractApi' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/Gateway/AWXClientAPI/AbstractApi.php',
@@ -113,6 +114,7 @@ class ComposerStaticInitace8638dc2491951697c7e546a95ebb9
         'Airwallex\\PayappsPlugin\\CommonLibrary\\Gateway\\AWXClientAPI\\PaymentIntent\\Confirm' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/Gateway/AWXClientAPI/PaymentIntent/Confirm.php',
         'Airwallex\\PayappsPlugin\\CommonLibrary\\Gateway\\AWXClientAPI\\PaymentIntent\\Create' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/Gateway/AWXClientAPI/PaymentIntent/Create.php',
         'Airwallex\\PayappsPlugin\\CommonLibrary\\Gateway\\AWXClientAPI\\PaymentIntent\\Retrieve' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/Gateway/AWXClientAPI/PaymentIntent/Retrieve.php',
+        'Airwallex\\PayappsPlugin\\CommonLibrary\\Gateway\\AWXClientAPI\\PaymentIntent\\Update' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/Gateway/AWXClientAPI/PaymentIntent/Update.php',
         'Airwallex\\PayappsPlugin\\CommonLibrary\\Gateway\\AWXClientAPI\\PaymentMethodType\\GetList' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/Gateway/AWXClientAPI/PaymentMethodType/GetList.php',
         'Airwallex\\PayappsPlugin\\CommonLibrary\\Gateway\\AWXClientAPI\\PaymentMethod\\Create' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/Gateway/AWXClientAPI/PaymentMethod/Create.php',
         'Airwallex\\PayappsPlugin\\CommonLibrary\\Gateway\\AWXClientAPI\\PaymentMethod\\Get' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/Gateway/AWXClientAPI/PaymentMethod/Get.php',
@@ -134,6 +136,7 @@ class ComposerStaticInitace8638dc2491951697c7e546a95ebb9
         'Airwallex\\PayappsPlugin\\CommonLibrary\\Gateway\\PluginService\\Log' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/Gateway/PluginService/Log.php',
         'Airwallex\\PayappsPlugin\\CommonLibrary\\Gateway\\PluginService\\Quote' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/Gateway/PluginService/Quote.php',
         'Airwallex\\PayappsPlugin\\CommonLibrary\\Logger\\FileLogger' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/Logger/FileLogger.php',
+        'Airwallex\\PayappsPlugin\\CommonLibrary\\Logger\\LogSanitizer' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/Logger/LogSanitizer.php',
         'Airwallex\\PayappsPlugin\\CommonLibrary\\Logger\\Redactor' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/Logger/Redactor.php',
         'Airwallex\\PayappsPlugin\\CommonLibrary\\Struct\\AbstractBase' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/Struct/AbstractBase.php',
         'Airwallex\\PayappsPlugin\\CommonLibrary\\Struct\\AccessToken' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/Struct/AccessToken.php',
@@ -160,6 +163,8 @@ class ComposerStaticInitace8638dc2491951697c7e546a95ebb9
         'Airwallex\\PayappsPlugin\\CommonLibrary\\UseCase\\PaymentIntent\\ConfirmAfterpay' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/UseCase/PaymentIntent/ConfirmAfterpay.php',
         'Airwallex\\PayappsPlugin\\CommonLibrary\\UseCase\\PaymentMethodType\\GetList' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/UseCase/PaymentMethodType/GetList.php',
         'Airwallex\\PayappsPlugin\\CommonLibrary\\UseCase\\Webhook\\All' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/UseCase/Webhook/All.php',
+        'Airwallex\\PayappsPlugin\\CommonLibrary\\UseCase\\Webhook\\HealthCheck' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/UseCase/Webhook/HealthCheck.php',
+        'Airwallex\\PayappsPlugin\\CommonLibrary\\UseCase\\Webhook\\Provisioner' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/UseCase/Webhook/Provisioner.php',
         'Airwallex\\PayappsPlugin\\CommonLibrary\\Util\\AmountHelper' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/Util/AmountHelper.php',
         'Airwallex\\PayappsPlugin\\CommonLibrary\\Util\\CurrencyHelper' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/Util/CurrencyHelper.php',
         'Airwallex\\PayappsPlugin\\CommonLibrary\\Util\\PaymentMethodSchemeHelper' => __DIR__ . '/..' . '/airwallex/payapps-plugin-php-common-lib/Util/PaymentMethodSchemeHelper.php',
@@ -170,8 +175,10 @@ class ComposerStaticInitace8638dc2491951697c7e546a95ebb9
         'Airwallex\\Services\\CheckoutFunnelLog' => __DIR__ . '/../..' . '/includes/Services/CheckoutFunnelLog.php',
         'Airwallex\\Services\\LogService' => __DIR__ . '/../..' . '/includes/Services/LogService.php',
         'Airwallex\\Services\\OrderService' => __DIR__ . '/../..' . '/includes/Services/OrderService.php',
+        'Airwallex\\Services\\PluginHelper' => __DIR__ . '/../..' . '/includes/Services/PluginHelper.php',
         'Airwallex\\Services\\ServiceFactory' => __DIR__ . '/../..' . '/includes/Services/ServiceFactory.php',
         'Airwallex\\Services\\Util' => __DIR__ . '/../..' . '/includes/Services/Util.php',
+        'Airwallex\\Services\\WebhookProvisioningService' => __DIR__ . '/../..' . '/includes/Services/WebhookProvisioningService.php',
         'Airwallex\\Services\\WebhookService' => __DIR__ . '/../..' . '/includes/Services/WebhookService.php',
         'Airwallex\\Struct\\AbstractBase' => __DIR__ . '/../..' . '/includes/Struct/AbstractBase.php',
         'Airwallex\\Struct\\PaymentConsent' => __DIR__ . '/../..' . '/includes/Struct/PaymentConsent.php',
@@ -183,9 +190,9 @@ class ComposerStaticInitace8638dc2491951697c7e546a95ebb9
     public static function getInitializer(ClassLoader $loader)
     {
         return \Closure::bind(function () use ($loader) {
-            $loader->prefixLengthsPsr4 = ComposerStaticInitace8638dc2491951697c7e546a95ebb9::$prefixLengthsPsr4;
-            $loader->prefixDirsPsr4 = ComposerStaticInitace8638dc2491951697c7e546a95ebb9::$prefixDirsPsr4;
-            $loader->classMap = ComposerStaticInitace8638dc2491951697c7e546a95ebb9::$classMap;
+            $loader->prefixLengthsPsr4 = ComposerStaticInitae33139cc18c955211b1721d56dcdbf6::$prefixLengthsPsr4;
+            $loader->prefixDirsPsr4 = ComposerStaticInitae33139cc18c955211b1721d56dcdbf6::$prefixDirsPsr4;
+            $loader->classMap = ComposerStaticInitae33139cc18c955211b1721d56dcdbf6::$classMap;
 
         }, null, ClassLoader::class);
     }

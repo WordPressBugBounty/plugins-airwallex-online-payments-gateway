@@ -60,7 +60,7 @@ $airwallex_order_items = $order->get_items(apply_filters('woocommerce_purchase_o
                             }
                         ?>
                         <div class="price">
-                            <?php echo wp_kses_post( WC()->cart->get_product_subtotal( $airwallex_product, $airwallex_product_qty )); ?>
+                            <?php echo wp_kses_post( $order->get_formatted_line_subtotal( $airwallex_item ) ); ?>
                         </div>
                     </td>
                 </tr>

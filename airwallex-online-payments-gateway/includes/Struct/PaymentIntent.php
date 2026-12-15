@@ -427,7 +427,7 @@ class PaymentIntent extends AbstractBase {
 	 * @return mixed
 	 */
 	public function getCancelledAt() {
-		return $this->nextAction;
+		return $this->cancelledAt;
 	}
 
 	/**

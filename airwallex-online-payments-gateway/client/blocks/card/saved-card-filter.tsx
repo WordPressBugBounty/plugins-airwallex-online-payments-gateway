@@ -15,17 +15,17 @@ interface AddressLike {
 interface CartLike {
 	billingAddress?: AddressLike;
 	shippingAddress?: AddressLike;
+	needsShipping?: boolean;
 	totals?: { currency_code?: string };
 }
 
 interface CheckoutSelectors {
-	getEditingBillingAddress?: () => AddressLike;
-	getEditingShippingAddress?: () => AddressLike;
 	getUseShippingAsBilling?: () => boolean;
 }
 
 interface CartSelectors {
 	getCartData?: () => CartLike;
+	getNeedsShipping?: () => boolean;
 }
 
 interface PaymentMethodData {
@@ -140,8 +140,11 @@ function checkoutRequest(selectStore: (key: string) => unknown): SavedCardReques
 		};
 	}
 	const checkout = selectStore(CHECKOUT_STORE_KEY) as unknown as CheckoutSelectors;
-	const editingBilling = checkout.getEditingBillingAddress?.() ?? {};
-	const billingCountry = editingBilling.country || cart.billingAddress?.country || '';
+	const needsShipping = cartStore.getNeedsShipping?.() ?? cart.needsShipping ?? true;
+	const useShippingAsBilling = needsShipping && (checkout.getUseShippingAsBilling?.() ?? false);
+	const rawBillingCountry = cart.billingAddress?.country || '';
+	const shippingCountry = cart.shippingAddress?.country || '';
+	const billingCountry = useShippingAsBilling ? (shippingCountry || rawBillingCountry) : rawBillingCountry;
 	if (routingCountryField === 'billing_country') {
 		return {
 			billingCountry,
@@ -150,11 +153,6 @@ function checkoutRequest(selectStore: (key: string) => unknown): SavedCardReques
 			tokenSignal: `billing:${billingCountry}`,
 		};
 	}
-	const useShippingAsBilling = checkout.getUseShippingAsBilling?.() ?? true;
-	const editingShipping = checkout.getEditingShippingAddress?.() ?? {};
-	const shippingCountry = useShippingAsBilling
-		? billingCountry
-		: (editingShipping.country || cart.shippingAddress?.country || '');
 	return {
 		billingCountry: '',
 		shippingCountry,

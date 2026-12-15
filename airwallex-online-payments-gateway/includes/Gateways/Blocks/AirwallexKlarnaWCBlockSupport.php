@@ -12,16 +12,17 @@ class AirwallexKlarnaWCBlockSupport extends AirwallexWCBlockSupport {
 	/**
 	 * Initializes the payment method type.
 	 */
-	public function initialize() {
-		$this->gateway = GatewayFactory::create(Klarna::class);
-		$this->settings = get_option( 'airwallex-online-payments-gatewayairwallex_klarna_settings', array() );
+	public function initialize(): void {
+		$this->gateway  = GatewayFactory::create(Klarna::class);
+		$settings       = get_option( 'airwallex-online-payments-gatewayairwallex_klarna_settings', array() );
+		$this->settings = is_array( $settings ) ? $settings : array();
 		$this->enabled  = ! empty( $this->settings['enabled'] ) && in_array( $this->settings['enabled'], array( 'yes', 1, true, '1' ), true ) ? 'yes' : 'no';
 	}
 
 	/**
 	 * Returns an associative array of data to be exposed for the payment method's client side.
 	 */
-	public function get_payment_method_data() {
+	public function get_payment_method_data(): array {
 		$data = parent::get_payment_method_data();
 		$data['icon'] = $this->gateway->getIcon();
 		$data['paymentMethodName'] = $this->gateway->paymentMethodName;

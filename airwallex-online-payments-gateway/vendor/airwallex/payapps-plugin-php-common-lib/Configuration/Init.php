@@ -58,7 +58,7 @@ class Init
      *
      * @return void
      */
-    public function updateConfig(array $config, bool $merge = true): void
+    public function updateConfig(array $config, bool $merge = true)
     {
         if ($merge) {
             $this->config = array_merge($this->config, $config);

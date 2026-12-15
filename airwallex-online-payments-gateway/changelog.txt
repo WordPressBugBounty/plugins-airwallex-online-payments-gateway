@@ -1,5 +1,12 @@
 *** WooCommerce Airwallex Online Payments Gateway Changelog ***
 
+2026-12-09 - version 1.41.0
+* Add - Automatic webhook provisioning, verification, and cleanup for connected Airwallex accounts
+* Add - Automatic Payment Intent order type detection from order line items
+* Enhancement - Faster and more stable Express Checkout (Apple Pay & Google Pay)
+* Fix - Improved WordPress Multisite support for payment pages, webhooks, locales, and asset loading
+* Fix - Preserved WooCommerce Subscriptions retry state on failed renewals and improved gateway error messaging
+
 2026-11-16 - version 1.40.0
 * Patch - Stability improvements and code optimization
 

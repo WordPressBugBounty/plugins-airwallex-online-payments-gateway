@@ -51,14 +51,13 @@ export const initAirwallex = (env: string, locale: string, callback: () => void)
 };
 
 export const getLocaleFromBrowserLanguage = (): string => {
-	const language = navigator.language || navigator.userLanguage || '';
-	const locale   = language.split('-')[0];
-	// if locale is zh-HK or zh-TW, return zh-hk
-	if (locale === 'zh' && (language === 'zh-HK' || language === 'zh-TW')) {
+	const language = (navigator.language || navigator.userLanguage || '').toLowerCase();
+	const parts    = language.split('-');
+	if (parts[0] === 'zh' && !parts.includes('hans') && parts.some((p) => p === 'hk' || p === 'tw' || p === 'hant')) {
 		return 'zh-HK';
 	}
 
-	return locale;
+	return parts[0];
 }
 
 export const getSessionId = (): string | null | undefined => {

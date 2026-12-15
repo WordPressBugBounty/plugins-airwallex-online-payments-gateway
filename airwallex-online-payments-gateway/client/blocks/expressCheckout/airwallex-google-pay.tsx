@@ -1,53 +1,36 @@
-import { useEffect, useRef, useState } from '@wordpress/element';
-import { loadAirwallex } from 'airwallex-payment-elements';
-import type { GooglePayButtonOptions, InitOptions } from 'airwallex-payment-elements';
+import { useRef } from '@wordpress/element';
+import { useWalletElement } from './use-wallet-element';
+import type { GooglePayButtonOptions } from 'airwallex-payment-elements';
 import { getSetting } from '@woocommerce/settings';
 import GooglePayButton from '@google-pay/button-react';
 import { AIRWALLEX_MERCHANT_ID } from './constants';
 import {
-	createOrder,
 	updateShippingOptions,
 	updateShippingDetails,
 } from './api'
 import {
-	maskPageWhileLoading,
-	removePageMask,
+	WALLET_CONFIG,
+	authorizeWalletOrder,
+	canMakeWalletPayment,
 	getFormattedValueFromBlockAmount,
 	getGoogleFormattedShippingOptions,
-	processError,
-	getAllowedCardNetworks,
-	abortExpressCheckoutPayment,
+	getPaymentMode,
+	type ConfirmableWalletElement,
+	type ExpressShippingDataShape,
 } from './utils';
 import {
 	getSupportedNetworksForGooglePay,
 } from '../utils';
 import {
 	createElement as airwallexCreateElement,
-	destroyElement,
 } from 'airwallex-payment-elements';
-import { logBrowserConfirm, logFailure, track, trackRendered, EVENTS } from '../../../assets/js/checkout-funnel';
 
 import type {
-	PlaceOrderResponse,
 	ShippingResponse,
 } from '../../types/api';
 import type { AllowedCardNetworks } from '../../types/config';
 
-/**
- * Minimal shape of the Google Pay element returned by the SDK's
- * `createElement('googlePayButton', ...)`. The full SDK type
- * `GooglePayButtonElementType` is broader; this local alias captures
- * just the surface this file uses so call sites stay typed without
- * a cross-package interop layer (same pattern as the apple-pay file).
- */
-interface GooglePayElementLike {
-	mount(id: string): unknown;
-	on(event: string, handler: (e: Event) => void): void;
-	update(options: Record<string, unknown>): void;
-	confirmIntent(data: { client_secret: string; payment_consent?: Record<string, string> }): {
-		then(cb: () => void): { catch(cb: (e: unknown) => void): unknown };
-	};
-}
+type GooglePayElementLike = ConfirmableWalletElement;
 
 /**
  * `CustomEvent.detail` payloads dispatched by the Google Pay SDK
@@ -64,7 +47,6 @@ interface GoogleShippingMethodChangeDetail {
 interface GoogleAuthorizedDetail {
 	paymentData: google.payments.api.PaymentData;
 }
-interface AwxElementErrorDetail { error: { detail?: string; message?: string } }
 
 /**
  * Locally cached shipping options after a successful
@@ -99,10 +81,10 @@ interface GooglePaySettings {
 }
 
 const settings: GooglePaySettings = getSetting<GooglePaySettings>('airwallex_express_checkout_data', {});
-settings.checkout = awxCommonData.getExpressCheckoutData.checkout as GooglePaySettings['checkout'];
-
-const paymentMode = awxCommonData.getExpressCheckoutData.hasSubscriptionProduct ? 'recurring' : 'oneoff';
-const isCheckoutPage = Boolean(settings.isCheckout ?? awxCommonData.getExpressCheckoutData?.isCheckout);
+const commonCheckout = typeof awxCommonData !== 'undefined' ? awxCommonData?.getExpressCheckoutData?.checkout : undefined;
+if (commonCheckout) {
+	settings.checkout = commonCheckout as unknown as GooglePaySettings['checkout'];
+}
 
 interface CartDetails {
 	orderInfo: {
@@ -133,8 +115,6 @@ interface BillingShape {
 	currency: { code: string; minorUnit: number };
 }
 
-interface ShippingDataShape { needsShipping: boolean }
-
 const getFormattedCartDetails = (billing: BillingShape) => {
 	const { checkout, transactionId } = settings;
 
@@ -152,14 +132,20 @@ const getFormattedCartDetails = (billing: BillingShape) => {
 
 const getGooglePayRequestOptions = (
 	billing: BillingShape,
-	shippingData: ShippingDataShape,
+	shippingData: ExpressShippingDataShape,
 	allowedCardNetworks: AllowedCardNetworks,
 ) => {
+	const paymentMode = getPaymentMode();
 	const { button, checkout, merchantInfo } = settings;
 	let paymentDataRequest: Record<string, unknown> = {
 		mode: paymentMode,
 		buttonColor: button!.theme,
 		buttonType: button!.buttonType,
+		appearance: {
+			rules: {
+				'.GooglePayButton': { height: button!.height },
+			},
+		},
 		emailRequired: true,
 		billingAddressRequired: !(checkout!.isVirtualPurchase && checkout!.isSkipBillingForVirtual),
 		billingAddressParameters: {
@@ -194,7 +180,7 @@ const getGooglePayRequestOptions = (
 // no props, so all fields are optional at compile time.
 interface GooglePayProps {
 	billing?: BillingShape;
-	shippingData?: ShippingDataShape;
+	shippingData?: ExpressShippingDataShape;
 	onError?: (msg: string) => void;
 	setExpressPaymentError?: (msg: string) => void;
 }
@@ -206,16 +192,11 @@ const AWXGooglePayButton = (props: GooglePayProps) => {
 		onError,
 	} = props as Required<GooglePayProps>;
 
-	let awxShippingOptions: AwxGoogleShippingOptions | [] = {} as AwxGoogleShippingOptions;
-	const ELEMENT_TYPE = 'googlePayButton';
-	// `element` is set but never read; retained for parity with the
-	// original .jsx render shape.
-	// eslint-disable-next-line @typescript-eslint/no-unused-vars
-	const [element, setElement] = useState<unknown>();
-	const [allowedCardNetworks, setAllowedCardNetworks] = useState<AllowedCardNetworks | null>(null);
+	const shippingOptionsRef = useRef<AwxGoogleShippingOptions | null>(null);
 	const elementRef = useRef<GooglePayElementLike | null>(null);
 
 	const onShippingAddressChanged = async (event: Event) => {
+		const element = elementRef.current;
 		const { intermediatePaymentData } = (event as CustomEvent<GoogleShippingAddressChangeDetail>).detail;
 		const { shippingAddress } = intermediatePaymentData;
 
@@ -226,18 +207,19 @@ const AWXGooglePayButton = (props: GooglePayProps) => {
 			postalCode: shippingAddress?.postalCode,
 			locality: shippingAddress?.locality,
 		})) as unknown as ShippingResponse;
+		if (elementRef.current !== element) return;
 		if (response && response.success && response.shipping) {
-			awxShippingOptions = {
+			shippingOptionsRef.current = {
 				shippingMethods: response.shipping.shippingMethods,
 				shippingOptions: getGoogleFormattedShippingOptions(response.shipping.shippingOptions),
 			};
 			paymentDataRequestUpdate.shippingOptionParameters = {
-				defaultSelectedOptionId: awxShippingOptions.shippingMethods[0],
-				shippingOptions: awxShippingOptions.shippingOptions
+				defaultSelectedOptionId: shippingOptionsRef.current.shippingMethods[0],
+				shippingOptions: shippingOptionsRef.current.shippingOptions
 			};
 			paymentDataRequestUpdate = Object.assign(paymentDataRequestUpdate, getGoogleTransactionInfo(response.cart as unknown as CartDetails))
 		} else {
-			awxShippingOptions = [];
+			shippingOptionsRef.current = null;
 			paymentDataRequestUpdate.error = {
 				reason: 'SHIPPING_ADDRESS_UNSERVICEABLE',
 				message: response.message,
@@ -248,12 +230,14 @@ const AWXGooglePayButton = (props: GooglePayProps) => {
 	};
 
 	const onShippingMethodChanged = async (event: Event) => {
+		const element = elementRef.current;
 		const { intermediatePaymentData } = (event as CustomEvent<GoogleShippingMethodChangeDetail>).detail;
 		const { shippingOptionData } = intermediatePaymentData;
 
 		let paymentDataRequestUpdate: Record<string, unknown> = {};
-		const shippingMethods = Array.isArray(awxShippingOptions) ? [] : awxShippingOptions.shippingMethods;
+		const shippingMethods = shippingOptionsRef.current?.shippingMethods ?? [];
 		const response = (await updateShippingDetails(shippingOptionData!.id, shippingMethods)) as unknown as ShippingResponse;
+		if (elementRef.current !== element) return;
 		if (response && response.success) {
 			paymentDataRequestUpdate = getGoogleTransactionInfo(response.cart as unknown as CartDetails);
 		} else {
@@ -266,140 +250,26 @@ const AWXGooglePayButton = (props: GooglePayProps) => {
 		elementRef.current?.update(paymentDataRequestUpdate);
 	};
 
-	const onAuthorized = async (event: Event) => {
-		track(EVENTS.SUBMITTED, { payment_method: 'googlepay' });
-		try {
-			const { paymentData } = (event as CustomEvent<GoogleAuthorizedDetail>).detail;
-			const orderResponse = (await createOrder(paymentData, 'googlepay')) as unknown as PlaceOrderResponse;
-			if (orderResponse.redirect_url) {
-				location.href = orderResponse.redirect_url;
-				return;
-			}
-			maskPageWhileLoading(50000);
-			if (orderResponse.result === 'success' && orderResponse.payload?.clientSecret) {
-				const {
-					createConsent,
-					clientSecret,
-					confirmationUrl,
-				} = orderResponse.payload;
-
-				if (createConsent) {
-					elementRef.current?.confirmIntent({
-						client_secret: clientSecret,
-						payment_consent: {
-							'next_triggered_by': 'merchant',
-							'merchant_trigger_reason': 'scheduled',
-						}
-					}).then(() => {
-						logBrowserConfirm(orderResponse.payload?.paymentIntentId, 'googlepay');
-						location.href = confirmationUrl;
-					}).catch((error: unknown) => {
-						logFailure('googlepay', (error as { message?: string })?.message);
-						processError(orderResponse, error as { message?: string }, removePageMask, onError);
-					});
-				} else {
-					elementRef.current?.confirmIntent({
-						client_secret: clientSecret,
-					}).then(() => {
-						logBrowserConfirm(orderResponse.payload?.paymentIntentId, 'googlepay');
-						location.href = confirmationUrl;
-					}).catch((error: unknown) => {
-						logFailure('googlepay', (error as { message?: string })?.message);
-						processError(orderResponse, error as { message?: string }, removePageMask, onError);
-					});
-				}
-			} else {
-				abortExpressCheckoutPayment(elementRef.current, 'googlepay');
-				onError(orderResponse.messages ?? '');
-				console.warn(orderResponse.messages);
-				removePageMask();
-			}
-		} catch (error) {
-			abortExpressCheckoutPayment(elementRef.current, 'googlepay');
-			onError((error as PlaceOrderResponse)?.messages ?? '');
-			console.warn(error);
-			removePageMask();
-		}
+	const onAuthorized = (event: Event) => {
+		const { paymentData } = (event as CustomEvent<GoogleAuthorizedDetail>).detail;
+		return authorizeWalletOrder('googlepay', elementRef, paymentData, onError);
 	};
 
-	const onAWXError = (event: Event) => {
-		const { error } = (event as CustomEvent<AwxElementErrorDetail>).detail;
-		onError(error.detail ?? error.message ?? '');
-		console.warn('There was an error', error);
-	}
-
-	const createGooglePayButton = () => {
-		if (!allowedCardNetworks) return;
-
-		// The literal built by `getGooglePayRequestOptions` includes
-		// fields the SDK's `GooglePayButtonOptions` doesn't model
-		// (`callbackIntents`, `shippingAddressParameters`,
-		// `transactionId`, `displayItems`, etc.); cast through
-		// `unknown` so the literal stays verbatim.
-		const element = airwallexCreateElement(
-			ELEMENT_TYPE,
-			getGooglePayRequestOptions(billing, shippingData, allowedCardNetworks) as unknown as GooglePayButtonOptions,
-		) as unknown as GooglePayElementLike | null;
-		const googlePayElement = element?.mount('awxGooglePayButton');
-		trackRendered('googlepay');
-		setElement(googlePayElement);
-		elementRef.current = element;
-
-		elementRef.current?.on('shippingAddressChange', (event: Event) => {
-			onShippingAddressChanged(event);
-		});
-
-		elementRef.current?.on('shippingMethodChange', (event: Event) => {
-			onShippingMethodChanged(event);
-		});
-
-		elementRef.current?.on('authorized', (event: Event) => {
-			onAuthorized(event);
-		});
-
-		elementRef.current?.on('error', (event: Event) => {
-			onAWXError(event);
-		});
-	};
-
-	useEffect(() => {
-		const initializeGooglePay = async () => {
-			const options: InitOptions = {
-				env: awxCommonData.env as InitOptions['env'],
-				locale: awxCommonData.locale as InitOptions['locale'],
-				origin: window.location.origin,
-			};
-
-			await loadAirwallex(options);
-			Airwallex!.init(options);
-
-			const networks = (await getAllowedCardNetworks()) as AllowedCardNetworks;
-			setAllowedCardNetworks(networks);
-		};
-
-		initializeGooglePay();
-	}, []);
-
-	useEffect(() => {
-		if (allowedCardNetworks) {
-			createGooglePayButton();
-		}
-	}, [allowedCardNetworks]);
-
-	useEffect(() => {
-		if (!elementRef.current) return;
-
-		destroyElement(ELEMENT_TYPE);
-		createGooglePayButton();
-		// Checkout: rebuild only when the numeric total/currency changes.
-		// Cart (and other pages) keep the previous object-identity behaviour.
-	}, [isCheckoutPage ? `${billing.cartTotal.value}::${billing.currency.code}` : billing.cartTotal]);
-
-	return (
-		<div
-			id="awxGooglePayButton"
-		/>
+	useWalletElement(
+		'googlepay', elementRef,
+		allowedCardNetworks => {
+			shippingOptionsRef.current = null;
+			return airwallexCreateElement(
+				WALLET_CONFIG.googlepay.elementType,
+				getGooglePayRequestOptions(billing, shippingData, allowedCardNetworks) as unknown as GooglePayButtonOptions,
+			) as unknown as GooglePayElementLike | null;
+		},
+		`${billing.currency.code}::${shippingData.needsShipping}`,
+		getFormattedCartDetails(billing),
+		{ shippingAddressChange: onShippingAddressChanged, shippingMethodChange: onShippingMethodChanged, authorized: onAuthorized },
+		onError,
 	);
+	return <div id={WALLET_CONFIG.googlepay.containerId} />;
 };
 
 const AWXGooglePayButtonPreview = () => {
@@ -473,7 +343,7 @@ export const airwallexGooglePayOption = {
 	name: 'airwallex_express_checkout_google_pay',
 	content: <AWXGooglePayButton />,
 	edit: <AWXGooglePayButtonPreview />,
-	canMakePayment: () => !!settings?.googlePayEnabled,
+	canMakePayment: () => canMakeWalletPayment('googlepay', settings?.googlePayEnabled),
 	paymentMethodId: 'airwallex_express_checkout',
 	supports: {
 		features: settings?.supports ?? [],

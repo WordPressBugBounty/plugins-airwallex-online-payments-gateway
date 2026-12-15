@@ -150,20 +150,23 @@ class GetList
         return $this->transactionCurrency ?? '';
     }
 
+    public function getCacheKey(): string
+    {
+        return $this->buildHashedCacheKey('awx_payment_method_types', [
+            $this->getCountryCode(), $this->getTransactionMode(), $this->getTransactionCurrency(),
+            $this->getIncludeResources() ? 'with_resources' : 'without_resources',
+            $this->getActive() === null ? '' : ($this->getActive() ? 'active' : 'inactive'),
+        ]);
+    }
+
     /**
      * @return array
      * @throws Exception
      */
     public function get(): array
     {
-        $cacheName = 'awx_payment_method_types'
-            . '_' . $this->getCountryCode()
-            . '_' . $this->getTransactionMode()
-            . '_' . $this->getTransactionCurrency()
-            . '_' . ($this->getincludeResources() ? 'with_resources' : 'without_resources')
-            . '_' . ($this->getActive() === null ? '' : ($this->getActive() ? 'active' : 'inactive'));
         return $this->cacheRemember(
-            $cacheName,
+            $this->getCacheKey(),
             function () {
                 return $this->getPaymentMethodTypes();
             },

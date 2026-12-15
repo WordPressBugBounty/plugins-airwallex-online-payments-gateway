@@ -4,8 +4,8 @@ namespace Airwallex\Gateways\Settings;
 
 use Airwallex\Account\AccountRepository;
 use Airwallex\Account\RoutingRules;
-use Airwallex\Main;
 use Airwallex\Services\Util;
+use Airwallex\Services\WebhookProvisioningService;
 
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
@@ -20,7 +20,6 @@ class AccountsRoutingView {
 		$accounts         = $repository->listAccounts( $env );
 		$defaultAccountId = $repository->getDefaultAccountId( $env );
 		$postUrl          = admin_url( 'admin-post.php' );
-		$webhookUrl       = WC()->api_request_url( Main::ROUTE_SLUG_WEBHOOK );
 		$notice           = self::redirectNotice();
 		$secretMask       = APISettings::SECRET_MASK;
 		$accountRows      = array();
@@ -32,18 +31,18 @@ class AccountsRoutingView {
 				$accountName = __( '[Default Account]', 'airwallex-online-payments-gateway' );
 			}
 			$accountRows[] = array(
-				'id'                => $accountId,
-				'name'              => $accountName,
-				'rawName'           => $account->getAccountName(),
-				'isDefault'         => $isDefault,
-				'clientId'          => $account->getClientId(),
-				'apiKey'            => '' !== $account->getApiKey() ? $secretMask : '',
-				'webhookSecret'     => '' !== $account->getWebhookSecret() ? $secretMask : '',
-				'canEdit'           => $hasRegistry && '' !== $accountId,
-				'canChangeDefault'  => $hasRegistry && ! $isDefault,
-				'updateFormId'      => 'awx-update-account-' . $accountId,
-				'defaultFormId'     => 'awx-default-account-' . $accountId,
-				'removeFormId'      => 'awx-remove-account-' . $accountId,
+				'id'               => $accountId,
+				'name'             => $accountName,
+				'rawName'          => $account->getAccountName(),
+				'isDefault'        => $isDefault,
+				'clientId'         => $account->getClientId(),
+				'apiKey'           => '' !== $account->getApiKey() ? $secretMask : '',
+				'canEdit'          => $hasRegistry && '' !== $accountId,
+				'canChangeDefault' => $hasRegistry && ! $isDefault,
+				'webhookMissing'   => $account->hasCredentials() && ( '' === trim( $account->getWebhookSecret() ) || WebhookProvisioningService::hasCachedWebhookFailure( $account, $env ) ),
+				'updateFormId'     => 'awx-update-account-' . $accountId,
+				'defaultFormId'    => 'awx-default-account-' . $accountId,
+				'removeFormId'     => 'awx-remove-account-' . $accountId,
 			);
 		}
 
@@ -127,15 +126,15 @@ class AccountsRoutingView {
 		);
 	}
 
-	private static function accountLabel( $account ) {
+	private static function accountLabel( $account ): string {
 		return '' !== $account->getAccountName() ? $account->getAccountName() : $account->getAccountId();
 	}
 
-	private static function redirectNotice() {
+	private static function redirectNotice(): array {
 		// phpcs:disable WordPress.Security.NonceVerification.Recommended -- read-only display of a redirect status.
-		$status  = isset( $_GET['awx_status'] ) ? sanitize_text_field( wp_unslash( $_GET['awx_status'] ) ) : '';
+		$status  = isset( $_GET['awx_status'] ) && is_string( $_GET['awx_status'] ) ? sanitize_text_field( wp_unslash( $_GET['awx_status'] ) ) : '';
 		// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- rawurldecode must run before sanitize_text_field so encoded characters are filtered.
-		$message = isset( $_GET['awx_message'] ) ? sanitize_text_field( rawurldecode( wp_unslash( $_GET['awx_message'] ) ) ) : '';
+		$message = isset( $_GET['awx_message'] ) && is_string( $_GET['awx_message'] ) ? sanitize_text_field( rawurldecode( wp_unslash( $_GET['awx_message'] ) ) ) : '';
 		// phpcs:enable WordPress.Security.NonceVerification.Recommended
 		return array(
 			'message' => $message,

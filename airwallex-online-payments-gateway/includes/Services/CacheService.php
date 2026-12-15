@@ -8,27 +8,27 @@ class CacheService implements CacheInterface {
 
 	const PREFIX = 'awx_';
 
-	private static $instance;
+	private static ?self $instance = null;
 
 	/**
 	 * Prefix of the cache key
 	 *
 	 * @var string
 	 */
-	private $prefix;
+	private string $prefix;
 
 	/**
 	 * Set the prefix according to the salt provided
 	 *
 	 * @param string $salt
 	 */
-	public function __construct( $salt = '' ) {
+	public function __construct( string $salt = '' ) {
 		$this->prefix = self::PREFIX . ( $salt ? md5( $salt ) : '' ) . '_';
 	}
 
-	public static function getInstance() {
+	public static function getInstance(): self {
 		if ( ! isset( self::$instance ) ) {
-			self::$instance = new self(Util::getClientId() . '-' . Util::getApiKey());
+			self::$instance = new self( Util::getApiEnvironment() . '-' . Util::getClientId() . '-' . Util::getApiKey() );
 		}
 		return self::$instance;
 	}
@@ -42,7 +42,7 @@ class CacheService implements CacheInterface {
 	 * @return bool
 	 */
 	public function set(string $key, $value, int $maxAge = 7200 ): bool {
-		return set_transient( $this->prefix . $key, $value, $maxAge );
+		return (bool) set_transient( $this->prefix . $key, $value, $maxAge );
 	}
 
 	/**
@@ -63,6 +63,6 @@ class CacheService implements CacheInterface {
 	 * @return bool True if the cache was deleted, false otherwise.
 	 */
 	public function remove( string $key ): bool {
-		return delete_transient( $this->prefix . $key );
+		return (bool) delete_transient( $this->prefix . $key );
 	}
 }

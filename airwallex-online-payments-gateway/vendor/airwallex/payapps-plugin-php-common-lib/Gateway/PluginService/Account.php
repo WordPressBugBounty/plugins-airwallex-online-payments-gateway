@@ -16,6 +16,11 @@ class Account extends AbstractApi
     /**
      * @var string
      */
+    const STAGING_BASE_URL = 'https://staging.airwallex.com/payment_app/plugin/api/v1/';
+
+    /**
+     * @var string
+     */
     const PRODUCTION_BASE_URL = 'https://www.airwallex.com/payment_app/plugin/api/v1/';
 
     /**

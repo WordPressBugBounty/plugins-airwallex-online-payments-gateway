@@ -2,13 +2,17 @@
 
 namespace Airwallex\Gateways;
 
+use Airwallex\Services\LogService;
+
 use Airwallex\Account\ClientFactory;
+use Airwallex\Account\ConnectedAccount;
 use Airwallex\Client\CardClient;
 use Airwallex\PayappsPlugin\CommonLibrary\Gateway\PluginService\Log as RemoteLog;
 use Airwallex\Services\CacheService;
 use Airwallex\Services\CheckoutFunnelEvent;
 use Airwallex\Services\CheckoutFunnelLog;
 use Airwallex\Services\OrderService;
+use Airwallex\Services\PluginHelper;
 use Airwallex\Services\Util;
 use WC_AJAX;
 use Exception;
@@ -22,17 +26,26 @@ defined( 'ABSPATH' ) || exit;
 
 abstract class AirwallexGatewayLocalPaymentMethod extends AbstractAirwallexGateway {
 
-    public function registerHooks() {
+    private static array $registeredLpmHookClasses = array();
+    private static bool $sharedHooksRegistered = false;
+
+    public function registerHooks(): void {
         parent::registerHooks();
         // remove_filter( 'wc_airwallex_settings_nav_tabs', [ $this, 'adminNavTab' ] );
         // add_filter( 'wc_airwallex_local_gateways_tab', [ $this, 'adminNavTab' ] );
-        add_filter( 'airwallex-lpm-script-data', [ $this, 'getLPMMethodScriptData' ] );
-        add_action('wp_footer', [$this, 'renderQuoteExpireHtml']);
-        add_action('wp_enqueue_scripts', [$this, 'enqueueScripts']);
+        if ( empty( self::$registeredLpmHookClasses[ static::class ] ) ) {
+            self::$registeredLpmHookClasses[ static::class ] = true;
+            add_filter( 'airwallex-lpm-script-data', [ $this, 'getLPMMethodScriptData' ] );
+        }
+        if ( ! self::$sharedHooksRegistered ) {
+            self::$sharedHooksRegistered = true;
+            add_action('wp_footer', [$this, 'renderQuoteExpireHtml']);
+            add_action('wp_enqueue_scripts', [$this, 'enqueueScripts']);
+        }
     }
 
     public function enqueueScripts() {
-        if (!is_checkout()) {
+        if (!PluginHelper::isCheckoutPage()) {
             return;
         }
 
@@ -49,7 +62,7 @@ abstract class AirwallexGatewayLocalPaymentMethod extends AbstractAirwallexGatew
 		// include AIRWALLEX_PLUGIN_PATH . 'includes/Gateways/Settings/views/settings-local-payment-methods-nav.php';
 	}
 
-    public function getLPMScriptData() {
+    public function getLPMScriptData(): array {
         $data = [];
         try {
             $data = [
@@ -68,16 +81,16 @@ abstract class AirwallexGatewayLocalPaymentMethod extends AbstractAirwallexGatew
                     'convertedAmount' => __('$$converted_amount$$ $$converted_currency$$', 'airwallex-online-payments-gateway'),
                 ],
                 'alterBoxIcons' => [
-                    'criticalIcon' => AIRWALLEX_PLUGIN_URL . '/assets/images/critical_filled.svg',
-                    'warningIcon' => AIRWALLEX_PLUGIN_URL . '/assets/images/warning_filled.svg',
-                    'infoIcon' => AIRWALLEX_PLUGIN_URL . '/assets/images/info_filled.svg',
-                    'selectArrowIcon' => AIRWALLEX_PLUGIN_URL . '/assets/images/select_arrow.svg',
+                    'criticalIcon' => PluginHelper::getPluginUrl( 'assets/images/critical_filled.svg' ),
+                    'warningIcon' => PluginHelper::getPluginUrl( 'assets/images/warning_filled.svg' ),
+                    'infoIcon' => PluginHelper::getPluginUrl( 'assets/images/info_filled.svg' ),
+                    'selectArrowIcon' => PluginHelper::getPluginUrl( 'assets/images/select_arrow.svg' ),
                 ],
                 'paymentMethods' => [],
             ];
             $data = apply_filters('airwallex-lpm-script-data', $data);
         } catch (Exception $e) {
-            $this->logService->error(__METHOD__ . ' Get ' . $this->paymentMethodName . ' script data failed.', $e->getMessage());
+            $this->logService->error( 'Failed to load local payment method script data.', LogService::exceptionMetadata( $e ), $this->paymentMethodName );
         }
 
 		return $data; 
@@ -85,23 +98,34 @@ abstract class AirwallexGatewayLocalPaymentMethod extends AbstractAirwallexGatew
 
 	abstract public function getLPMMethodScriptData( $data );
 
-	public function getAvailableCurrencies() {
-		$cacheName = 'airwallex_available_currencies';
-		$cacheService = CacheService::getInstance();
-		$currencies = $cacheService->get( $cacheName );
+	public function getAvailableCurrencies(): array {
+		$cacheName    = 'airwallex_available_currencies';
+		$current      = ClientFactory::current();
+		$cacheService = $current instanceof ConnectedAccount
+			? ClientFactory::cacheServiceFor( $current )
+			: CacheService::getInstance();
+		$currencies   = $cacheService->get( $cacheName );
 		if (is_null($currencies)) {
 			$currencies = [];
 			try {
 				$currencies = (new CurrencySwitcherAvailableCurrencies())->get();
 			} catch (Exception $e) {
-				RemoteLog::error("getAvailableCurrencies failed: " . $e->getMessage());
+				LogService::remoteError(
+					'Failed to retrieve available currencies.',
+					RemoteLog::ON_API_REQUEST_ERROR,
+					LogService::exceptionMetadata( $e, array( 'payment_method' => LogService::normalizePaymentMethod( $this->paymentMethodType ) ) )
+				);
 			} catch (Error $e) {
-				RemoteLog::error("getAvailableCurrencies failed: " . $e->getMessage());
+				LogService::remoteError(
+					'Failed to retrieve available currencies.',
+					RemoteLog::ON_API_REQUEST_ERROR,
+					LogService::exceptionMetadata( $e, array( 'payment_method' => LogService::normalizePaymentMethod( $this->paymentMethodType ) ) )
+				);
 			}
 			$cacheService->set( $cacheName, $currencies, empty($currencies) ? MINUTE_IN_SECONDS : MINUTE_IN_SECONDS * 20 );
 		}
 
-		return $currencies;
+		return is_array( $currencies ) ? $currencies : [];
 	}
 
 	/**
@@ -130,7 +154,7 @@ abstract class AirwallexGatewayLocalPaymentMethod extends AbstractAirwallexGatew
         include_once AIRWALLEX_PLUGIN_PATH . 'templates/airwallex-currency-switching-quote-expire.php';
     }
 
-    public function process_payment( $order_id ) {
+    public function process_payment( $order_id ): array {
         // phpcs:ignore WordPress.Security.NonceVerification.Missing -- Called from WooCommerce process_payment() which is gated by WC's checkout nonce; value is compared against a known literal.
         if ( !empty( $_POST['is_payment_aborted']) && $_POST['is_payment_aborted'] === 'true' ) {
             throw new Exception( esc_html__( 'Payment aborted.', 'airwallex-online-payments-gateway' ));
@@ -138,10 +162,9 @@ abstract class AirwallexGatewayLocalPaymentMethod extends AbstractAirwallexGatew
         $result = [];
         try {
             // phpcs:ignore WordPress.Security.NonceVerification.Missing,WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Called from WooCommerce process_payment() which is gated by WC's checkout nonce; payload is JSON, decoded after wc_clean()+wp_unslash().
-            $deviceData = isset($_POST['airwallex_device_data']) ? json_decode(wc_clean(wp_unslash($_POST['airwallex_device_data'])), true) : [];
+            $deviceData = isset($_POST['airwallex_device_data']) && is_string($_POST['airwallex_device_data']) ? json_decode(wc_clean(wp_unslash($_POST['airwallex_device_data'])), true) : [];
             // phpcs:ignore WordPress.Security.NonceVerification.Missing,WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Called from WooCommerce process_payment() which is gated by WC's checkout nonce; sanitized via wc_clean()+wp_unslash().
-            $targetCurrency = isset($_POST['airwallex_target_currency']) ? wc_clean(wp_unslash($_POST['airwallex_target_currency'])) : get_woocommerce_currency();
-            $availableCurrency = $this->getAvailableCurrencies();
+            $targetCurrency = isset($_POST['airwallex_target_currency']) && is_string($_POST['airwallex_target_currency']) ? wc_clean(wp_unslash($_POST['airwallex_target_currency'])) : get_woocommerce_currency();
 
             $order = wc_get_order( $order_id );
             if ( empty( $order ) ) {
@@ -154,6 +177,7 @@ abstract class AirwallexGatewayLocalPaymentMethod extends AbstractAirwallexGatew
             // Activate the routed account before looking up the customer, so the
             // customer id belongs to the same account as the Payment Intent.
             $client = ClientFactory::forCheckout( $order );
+            $availableCurrency = $this->getAvailableCurrencies();
 
             $airwallexCustomerId = null;
 			$currentUserId       = get_current_user_id();
@@ -173,6 +197,13 @@ abstract class AirwallexGatewayLocalPaymentMethod extends AbstractAirwallexGatew
             }
             $this->logService->debug(__METHOD__ . ' payment intent created: ' . $paymentIntent->getId() );
 
+            if ( function_exists( 'WC' ) && WC() && WC()->session ) {
+                WC()->session->set( 'airwallex_order', $order_id );
+                WC()->session->set( 'airwallex_payment_intent_id', $paymentIntent->getId() );
+            }
+			$order->update_meta_data( OrderService::META_KEY_INTENT_ID, $paymentIntent->getId() );
+			$order->save();
+
             try {
                 $confirmIntentRequest = (new ConfirmPaymentIntentRequest())
                     ->setPaymentIntentId($paymentIntent->getId())
@@ -189,6 +220,7 @@ abstract class AirwallexGatewayLocalPaymentMethod extends AbstractAirwallexGatew
                         ->setTargetCurrency($targetCurrency)
                         ->get();
                     $order->update_meta_data( OrderService::META_KEY_AIRWALLEX_PAYMENT_CLIENT_RATE, $quote->getClientRate() );
+                    $order->save();
                     $confirmIntentRequest = $confirmIntentRequest->setCurrencySwitcher($targetCurrency, $quote->getId());
                 }
                 /** @var StructPaymentIntent $confirmedIntent */
@@ -217,25 +249,31 @@ abstract class AirwallexGatewayLocalPaymentMethod extends AbstractAirwallexGatew
             } else {
                 throw new Exception('Not redirect payment method.');
             }
-
-            WC()->session->set( 'airwallex_order', $order_id );
-            WC()->session->set( 'airwallex_payment_intent_id', $paymentIntent->getId() );
-			$order->update_meta_data( OrderService::META_KEY_INTENT_ID, $paymentIntent->getId() );
-			$order->save();
         } catch (Exception $e) {
-            $this->logService->error(__METHOD__ . ' Some went wrong during checkout.', $e->getMessage());
-            RemoteLog::error( $e->getMessage(), RemoteLog::ON_PAYMENT_CONFIRMATION_ERROR);
+            $this->logService->error(
+                'Local payment method checkout failed.',
+                LogService::exceptionMetadata(
+                    $e,
+                    array(
+                        'order_id'       => $order_id,
+                        'payment_method' => LogService::normalizePaymentMethod( $this->paymentMethodType ),
+                    )
+                ),
+                '',
+                RemoteLog::ON_PAYMENT_CONFIRMATION_ERROR
+            );
+            $errorMessage = __( "We couldn't start your payment. Please try again or choose another payment method.", 'airwallex-online-payments-gateway' );
             $result = [
                 'result' => 'failed',
-                'message' => $e->getMessage(),
+                'message' => $errorMessage,
             ];
-            wc_add_notice( __( "We couldn't start your payment. Please try again or choose another payment method.", 'airwallex-online-payments-gateway' ), 'error' );
+            wc_add_notice( $errorMessage, 'error' );
         }
 
         return $result;
 	}
 
-    public function getBillingDetail($order) {
+    public function getBillingDetail($order): array {
         $billing = [];
         if ( $order->has_billing_address() ) {
             $address     = [

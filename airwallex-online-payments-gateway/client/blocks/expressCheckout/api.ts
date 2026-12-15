@@ -29,6 +29,12 @@ interface PaymentAddress {
 	locality?: string;
 }
 
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const toAjaxError = (jqXHR: any) => {
+	const message = jqXHR?.responseJSON?.data?.message || jqXHR?.responseJSON?.message || jqXHR?.statusText || '';
+	return { success: false, message, error: { message } };
+};
+
 export const startPaymentSession = (validationURL: string) => {
 	const data                   = {
 		security: settings.nonce?.startPaymentSession,
@@ -40,14 +46,7 @@ export const startPaymentSession = (validationURL: string) => {
 		type: 'POST',
 		data: data,
 		url: getAjaxURL('start_payment_session'),
-	}).done((response) => {
-		return response;
-	}).fail((error) => {
-		return {
-			success: false,
-			message: error,
-		}
-	});
+	}).then((response) => response, toAjaxError);
 };
 
 export const getCartDetails = () => {
@@ -59,14 +58,7 @@ export const getCartDetails = () => {
 		type: 'POST',
 		data: data,
 		url: getAjaxURL('get_cart_details'),
-	}).done(function (response) {
-		return response;
-	}).fail(function (error) {
-		return {
-			success: false,
-			message: error,
-		}
-	});
+	}).then((response) => response, toAjaxError);
 };
 
 export const updateShippingOptions = (address: PaymentAddress) => {
@@ -82,14 +74,7 @@ export const updateShippingOptions = (address: PaymentAddress) => {
 		type: 'POST',
 		data: data,
 		url: getAjaxURL('get_shipping_options')
-	}).done(function (response) {
-		return response;
-	}).fail(function (error) {
-		return {
-			success: false,
-			message: error,
-		};
-	});;
+	}).then((response) => response, toAjaxError);
 };
 
 export const updateShippingDetails = (selectedShippingMethodId: string, shippingMethods: string[]) => {
@@ -108,14 +93,7 @@ export const updateShippingDetails = (selectedShippingMethodId: string, shipping
 		type: 'POST',
 		data: data,
 		url: getAjaxURL('update_shipping_method')
-	}).done(function (response) {
-		return response;
-	}).fail(function (error) {
-		return {
-			success: false,
-			message: error,
-		};
-	});
+	}).then((response) => response, toAjaxError);
 };
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any

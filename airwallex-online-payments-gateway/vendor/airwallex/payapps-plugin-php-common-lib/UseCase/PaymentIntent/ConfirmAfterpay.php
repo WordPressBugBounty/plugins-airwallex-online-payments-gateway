@@ -165,6 +165,9 @@ class ConfirmAfterpay
     public function send(): StructPaymentIntent
     {
         $request = $this->createPaymentIntentConfirm();
+        if ($this->paymentIntentId) {
+            $request->setPaymentIntentId($this->paymentIntentId);
+        }
         if ($this->customerId) {
             $request->setCustomerId($this->customerId);
         }
@@ -182,24 +185,23 @@ class ConfirmAfterpay
         if ($this->paymentConsentId) {
             $request->setPaymentConsentId($this->paymentConsentId);
         }
+        $data = [];
         if ($this->shopperEmail) {
-            $data = [
-                'shopper_email' => $this->shopperEmail,
-            ];
-            if ($this->billing) {
-                $data['billing'] = $this->billing;
-            }
+            $data['shopper_email'] = $this->shopperEmail;
+        }
+        if ($this->billing) {
+            $data['billing'] = $this->billing;
+        }
+        if (!empty($data)) {
             $request->setPaymentMethod([
                 'afterpay' => $data,
             ]);
         }
-        if ($this->isAutoCapture) {
-            $request->setPaymentMethodOptions([
-                'afterpay' => [
-                    'auto_capture' => $this->isAutoCapture,
-                ],
-            ]);
-        }
+        $request->setPaymentMethodOptions([
+            'afterpay' => [
+                'auto_capture' => $this->isAutoCapture,
+            ],
+        ]);
         if ($this->returnUrl) {
             $request->setReturnUrl($this->returnUrl);
         }

@@ -59,20 +59,22 @@ class ConversionQuote
         return $this->shopperCurrency ?? '';
     }
 
+    public function getCacheKey(): string
+    {
+        return $this->buildHashedCacheKey('awx_conversion_quote', [$this->getMerchantCurrency(), $this->getShopperCurrency()]);
+    }
+
     /**
      * @return StructConversionQuote
      * @throws Exception
      */
     public function get(): StructConversionQuote
     {
-        $cacheName = "awx_conversion_quote"
-                . '_' . $this->getMerchantCurrency()
-                . '_' . $this->getShopperCurrency();
         return $this->cacheRemember(
-            $cacheName,
+            $this->getCacheKey(),
             function () {
-                return $this->createGateway()->setMerchantCurrency($this->merchantCurrency)
-                    ->setShopperCurrency($this->shopperCurrency)
+                return $this->createGateway()->setMerchantCurrency($this->getMerchantCurrency())
+                    ->setShopperCurrency($this->getShopperCurrency())
                     ->send();
             },
             1800

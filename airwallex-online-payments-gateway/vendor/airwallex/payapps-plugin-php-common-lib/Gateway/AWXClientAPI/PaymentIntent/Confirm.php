@@ -131,6 +131,14 @@ class Confirm extends AbstractApi
      */
     public function setPaymentMethod(array $paymentMethod): Confirm
     {
+        if (isset($paymentMethod['billing']) && is_array($paymentMethod['billing'])) {
+            $paymentMethod['billing'] = $this->sanitizeBillingData($paymentMethod['billing']);
+        }
+        foreach ($paymentMethod as $key => $value) {
+            if (is_array($value) && isset($value['billing']) && is_array($value['billing'])) {
+                $paymentMethod[$key]['billing'] = $this->sanitizeBillingData($value['billing']);
+            }
+        }
         return $this->setParam('payment_method', $paymentMethod);
     }
 
@@ -142,7 +150,7 @@ class Confirm extends AbstractApi
      */
     private function sanitizeBillingData(array $billing): array
     {
-        $sanitized = [];
+        $sanitized = $billing;
 
         if (isset($billing['first_name'])) {
             $sanitized['first_name'] = StringHelper::sanitize($billing['first_name'], 128);

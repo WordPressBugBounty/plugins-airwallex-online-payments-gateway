@@ -49,6 +49,7 @@ export interface AwxCommonData {
 export interface EmbeddedCardData {
     autoCapture: boolean;
     errorMessage: string;
+    consentErrorMessage?: string;
     incompleteMessage: string;
     isAccountPage?: boolean;
     isSkipCVCEnabled?: boolean;
@@ -159,9 +160,9 @@ export interface AdminGeneralSettings {
         useApiKey: { prod: 'yes' | 'no'; sandbox: 'yes' | 'no'; demo?: 'yes' | 'no' };
         secretMask?: string;
         credentials: {
-            prod?: { client_id?: string; api_key_set?: boolean; webhook_secret_set?: boolean };
-            sandbox?: { client_id?: string; api_key_set?: boolean; webhook_secret_set?: boolean };
-            demo?: { client_id?: string; api_key_set?: boolean; webhook_secret_set?: boolean };
+            prod?: { client_id?: string; api_key_set?: boolean };
+            sandbox?: { client_id?: string; api_key_set?: boolean };
+            demo?: { client_id?: string; api_key_set?: boolean };
         };
         nonce: {
             startConnectionFlow: string;
@@ -174,6 +175,7 @@ export interface AdminGeneralSettings {
         i18n: {
             connectionTest: {
                 requiredFields: string;
+                successMessage?: string;
                 failedMessage: string;
                 errorMessage: string;
             };

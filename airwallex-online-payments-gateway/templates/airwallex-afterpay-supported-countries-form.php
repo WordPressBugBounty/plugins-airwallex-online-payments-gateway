@@ -10,7 +10,7 @@ defined( 'ABSPATH' ) || exit();
     <div style="margin: 10px 0;"><?php esc_html_e( 'If you don’t have an account yet, choose the region that you will create your account from.', 'airwallex-online-payments-gateway' ); ?></div>
     <div class="awx-afterpay-countries">
         <div class="input-icon">
-            <img src="<?php echo esc_url( AIRWALLEX_PLUGIN_URL . '/assets/images/select_arrow.svg' ); ?>" alt="arrow" />
+            <img src="<?php echo esc_url( \Airwallex\Services\PluginHelper::getPluginUrl( 'assets/images/select_arrow.svg' ) ); ?>" alt="arrow" />
         </div>
         <div>
             <input readonly type="text" placeholder="<?php echo esc_attr__( 'Afterpay account region', 'airwallex-online-payments-gateway' ); ?>" />

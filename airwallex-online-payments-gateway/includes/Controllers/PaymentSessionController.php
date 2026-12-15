@@ -2,6 +2,7 @@
 
 namespace Airwallex\Controllers;
 
+use Airwallex\PayappsPlugin\CommonLibrary\Gateway\PluginService\Log as RemoteLog;
 use Airwallex\Services\LogService;
 use Airwallex\Services\Util;
 use Exception;
@@ -27,9 +28,9 @@ class PaymentSessionController {
 		}
 
 		// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- wc_clean() recursively sanitizes the value, but the sniff doesn't recognize it.
-		$validationURL = isset($_POST['validationURL']) ? wc_clean(wp_unslash($_POST['validationURL'])) : '';
+		$validationURL = isset($_POST['validationURL']) && is_string($_POST['validationURL']) ? wc_clean(wp_unslash($_POST['validationURL'])) : '';
 		// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- wc_clean() recursively sanitizes the value, but the sniff doesn't recognize it.
-		$origin        = isset($_POST['origin']) ? wc_clean(wp_unslash($_POST['origin'])) : '';
+		$origin        = isset($_POST['origin']) && is_string($_POST['origin']) ? wc_clean(wp_unslash($_POST['origin'])) : '';
 
 		if ( ! Util::isStoreHost( $origin ) ) {
 			$this->sendFailure( 'Invalid payment session origin.' );
@@ -61,7 +62,15 @@ class PaymentSessionController {
 	 * @param string $reason
 	 */
 	private function sendFailure( $reason ) {
-		LogService::getInstance()->error( __METHOD__ . ' - Start payment session failed.', $reason );
+		LogService::getInstance()->error(
+			'Failed to start payment session.',
+			array(
+				'reason'     => (string) $reason,
+				'error_code' => RemoteLog::ERROR_CODE_INTERNAL_ERROR,
+			),
+			'',
+			RemoteLog::ON_PAYMENT_CREATION_ERROR
+		);
 		wp_send_json([
 			'success' => false,
 			'error' => [
@@ -73,7 +82,7 @@ class PaymentSessionController {
 	/**
 	 * @return bool
 	 */
-	private function hasActiveCart() {
+	private function hasActiveCart(): bool {
 		return function_exists( 'WC' ) && WC()->cart && ! WC()->cart->is_empty();
 	}
 }

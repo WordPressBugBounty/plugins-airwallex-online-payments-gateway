@@ -23,8 +23,8 @@ trait AirwallexSettingsTrait {
 		return $tabs;
 	}
 
-	public function isActive( $key ) {
-		return wc_string_to_bool( $this->get_option( $key ) );
+	public function isActive( $key ): bool {
+		return (bool) wc_string_to_bool( $this->get_option( $key ) );
 	}
 
 	public function admin_options() {
@@ -71,11 +71,11 @@ trait AirwallexSettingsTrait {
 		}
 	}
 
-	public function isOptionChecked($optionName) {
+	public function isOptionChecked($optionName): bool {
 		return in_array( $this->get_option( $optionName ), array( true, 'yes', 'true', 1 ,'1' ), true );
 	}
 
-	public function getPrefix() {
+	public function getPrefix(): string {
 		return $this->plugin_id . $this->id . '_';
 	}
 
@@ -101,11 +101,13 @@ trait AirwallexSettingsTrait {
 		return ob_get_clean();
 	}
 
-	public function isConnected() {
+	public function isConnected(): bool {
 		$env       = Util::getEnvironment();
-		$connected = CardClient::getInstance()->testAuth( Util::getApiEnvironment( $env ), Util::getClientId( $env ), Util::getApiKey( $env ) );
+		$clientId  = Util::getClientId( $env );
+		$apiKey    = Util::getApiKey( $env );
+		$connected = CardClient::getInstance()->testAuth( Util::normalizeApiEnvironment( $env ), $clientId, $apiKey );
 		if ( $connected ) {
-			$this->backfillLegacyAccountId( $env );
+			$this->backfillLegacyAccountId( $env, $clientId, $apiKey );
 		}
 		return $connected;
 	}
@@ -115,18 +117,20 @@ trait AirwallexSettingsTrait {
 	 * install never stored it.
 	 *
 	 * @param string $env
+	 * @param string $clientId
+	 * @param string $apiKey
 	 */
-	private function backfillLegacyAccountId( $env ) {
+	private function backfillLegacyAccountId( string $env, string $clientId, string $apiKey ): void {
 		$storedId = Util::getLegacyAccountId( $env );
-		if ( '' !== (string) $storedId ) {
+		if ( '' !== $storedId ) {
 			return;
 		}
-		$accountId = CardClient::getInstance()->getAuthenticatedAccountId( $env, Util::getClientId( $env ), Util::getApiKey( $env ) );
+		$accountId = CardClient::getInstance()->getAuthenticatedAccountId( $env, $clientId, $apiKey );
 		if ( '' === $accountId ) {
 			return;
 		}
 		$suffix = Util::isSandboxEnvironment( $env ) ? '_demo' : '';
-		update_option( 'airwallex_account_id' . $suffix, $accountId, 'yes' );
+		update_option( 'airwallex_account_id' . $suffix, $accountId, true );
 	}
 
 	public function enqueueAdminSettingsScripts() {

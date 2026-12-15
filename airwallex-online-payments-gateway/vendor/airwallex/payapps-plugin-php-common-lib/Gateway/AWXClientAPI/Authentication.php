@@ -14,8 +14,8 @@ class Authentication extends AbstractApi
     protected function getHeaders(): array
     {
         return [
-            'x-client-id' => Init::getInstance()->get('client_id'),
-            'x-api-key' => Init::getInstance()->get('api_key'),
+            'x-client-id' => (string) Init::getInstance()->get('client_id', ''),
+            'x-api-key' => (string) Init::getInstance()->get('api_key', ''),
         ];
     }
 

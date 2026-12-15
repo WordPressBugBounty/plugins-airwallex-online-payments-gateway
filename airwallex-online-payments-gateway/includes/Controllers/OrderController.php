@@ -8,10 +8,14 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 use Airwallex\Constants\ExpressCheckoutStates;
 use Airwallex\Constants\HongKongStates;
+use Airwallex\PayappsPlugin\CommonLibrary\Gateway\PluginService\Log as RemoteLog;
+use Airwallex\Services\LogService;
 use Airwallex\Services\Util;
 use Exception;
+use WC_Cart;
 use WC_Data_Store;
 use WC_Checkout;
+use WC_Shipping_Rate;
 use WC_Tax;
 use WC_Validation;
 use Airwallex\Services\OrderService;
@@ -48,7 +52,7 @@ class OrderController {
 	 * @param array $attributes
 	 * @return array Cart details
 	 */
-	public function calculateCartForProduct($productId, $qty, $attributes) {
+	public function calculateCartForProduct($productId, $qty, $attributes): array {
 		$product = wc_get_product( $productId );
 		if ( ! $this->isEstimateProductReadable( $product ) ) {
 			return [
@@ -166,20 +170,25 @@ class OrderController {
 
 		$variation_id = 0;
 		$attributes   = array();
-		$addVariation = ( 'variable' === $product_type || 'variable-subscription' === $product_type ) && isset( $_POST['attributes'] );
+		$addVariation = in_array( $product_type, array( 'variable', 'variable-subscription' ), true ) && isset( $_POST['attributes'] ) && is_array( $_POST['attributes'] );
+		$directAdd    = in_array( $product_type, array( 'simple', 'subscription', 'booking', 'bundle', 'composite' ), true );
+		$target       = $product;
 		if ( $addVariation ) {
 			// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- wc_clean() recursively sanitizes the array, but the sniff doesn't recognize it.
-			$attributes = wc_clean( wp_unslash( $_POST['attributes'] ) );
-
-			$data_store   = WC_Data_Store::load( 'product' );
-			$variation_id = $data_store->find_matching_product_variation( $product, $attributes );
-			$variation    = $variation_id ? wc_get_product( $variation_id ) : false;
-			if ( ! $this->isEstimateProductReadable( $variation ) ) {
-				wp_send_json( array(
-					'success' => false,
-					'message' => __( 'Unable to add this product to the cart.', 'airwallex-online-payments-gateway' ),
-				) );
-			}
+			$attributes   = wc_clean( wp_unslash( $_POST['attributes'] ) );
+			$variation_id = WC_Data_Store::load( 'product' )->find_matching_product_variation( $product, $attributes );
+			$target       = $variation_id ? wc_get_product( $variation_id ) : false;
+		}
+		if ( $qty <= 0
+			|| ( ! $addVariation && ! $directAdd )
+			|| ! $this->isEstimateProductReadable( $target )
+			|| ( method_exists( $target, 'is_purchasable' ) && ! $target->is_purchasable() )
+			|| ( method_exists( $target, 'is_in_stock' ) && ! $target->is_in_stock() )
+			|| ( method_exists( $target, 'has_enough_stock' ) && ! $target->has_enough_stock( $qty ) ) ) {
+			wp_send_json( array(
+				'success' => false,
+				'message' => __( 'Unable to add this product to the cart.', 'airwallex-online-payments-gateway' ),
+			) );
 		}
 
 		if ( ! defined( 'WOOCOMMERCE_CART' ) ) {
@@ -191,16 +200,17 @@ class OrderController {
 		// First empty the cart to prevent wrong calculation.
 		WC()->cart->empty_cart();
 
-		$added = false;
-		if ( $addVariation ) {
-			$added = WC()->cart->add_to_cart( $product->get_id(), $qty, $variation_id, $attributes );
-		}
-
-		if ( 'simple' === $product_type || 'subscription' === $product_type ) {
-			$added = WC()->cart->add_to_cart( $product->get_id(), $qty );
-		}
+		$added = $addVariation
+			? WC()->cart->add_to_cart( $product->get_id(), $qty, $variation_id, $attributes )
+			: WC()->cart->add_to_cart( $product->get_id(), $qty );
 
 		if ( ! $added ) {
+			LogService::getInstance()->error(
+				'Express checkout failed to add product to cart.',
+				array( 'error_code' => RemoteLog::ERROR_CODE_INTERNAL_ERROR ),
+				'',
+				RemoteLog::ON_ADD_TO_CART_ERROR
+			);
 			wp_send_json( array(
 				'success' => false,
 				'message' => __( 'Unable to add this product to the cart.', 'airwallex-online-payments-gateway' ),
@@ -246,6 +256,15 @@ class OrderController {
 		}
 
 		if ( ! OrderService::getInstance()->setTemporaryOrderStateAfterDecline( $order ) ) {
+			LogService::getInstance()->error(
+				'Failed to update order status after payment decline.',
+				array(
+					'order_id'   => $order->get_id(),
+					'error_code' => RemoteLog::ERROR_CODE_INTERNAL_ERROR,
+				),
+				'',
+				RemoteLog::ON_PAYMENT_CONFIRMATION_ERROR
+			);
 			$data['success'] = false;
 			$data['message'] = __( 'Unable to update the order after the payment was declined.', 'airwallex-online-payments-gateway' );
 			wp_send_json( $data );
@@ -276,7 +295,7 @@ class OrderController {
 		$product_id = isset( $_POST['product_id'] ) ? absint( $_POST['product_id'] ) : 0;
 		if ( $product_id ) {
 			$product = wc_get_product( $product_id );
-			if ( $product ) {
+			if ( $this->isEstimateProductReadable( $product ) ) {
 				$data['requiresShipping'] = $product->needs_shipping();
 			}
 		}
@@ -290,11 +309,11 @@ class OrderController {
 	 * @param WC_Cart $cart
 	 * @return array Cart basics
 	 */
-	public function getCartBasics($cart) {
+	public function getCartBasics($cart): array {
 		return [
 			'requiresShipping' => $cart->needs_shipping(),
-			'currencyCode'     => get_woocommerce_currency(),
-			'countryCode' => wc_get_base_location()['country'],
+			'currencyCode'     => (string) get_woocommerce_currency(),
+			'countryCode' => wc_get_base_location()['country'] ?? '',
 		];
 	}
 
@@ -304,7 +323,7 @@ class OrderController {
 	 * @param WC_Cart $cart
 	 * @return array Cart details with display items
 	 */
-	public function getDisplayItems($cart) {
+	public function getDisplayItems($cart): array {
 		if ( ! defined( 'WOOCOMMERCE_CART' ) ) {
 			define( 'WOOCOMMERCE_CART', true );
 		}
@@ -670,7 +689,8 @@ class OrderController {
 	 * 
 	 * @return string Postcode
 	 */
-	public function getNormalizedPostcode( $postcode, $country ) {
+	public function getNormalizedPostcode( $postcode, $country ): string {
+		$postcode = (string) $postcode;
 		/**
 		 * Currently, Apple Pay truncates the UK and Canadian postcodes to the first 4 and 3 characters respectively
 		 * when passing it back from the shippingcontactselected object. This causes WC to invalidate
@@ -678,11 +698,11 @@ class OrderController {
 		 */
 		if ( 'GB' === $country ) {
 			// Replaces a redacted string with something like LN10***.
-			return str_pad( preg_replace( '/\s+/', '', $postcode ), 7, '*' );
+			return str_pad( (string) preg_replace( '/\s+/', '', $postcode ), 7, '*' );
 		}
 		if ( 'CA' === $country ) {
 			// Replaces a redacted string with something like L4Y***.
-			return str_pad( preg_replace( '/\s+/', '', $postcode ), 6, '*' );
+			return str_pad( (string) preg_replace( '/\s+/', '', $postcode ), 6, '*' );
 		}
 
 		return $postcode;
@@ -701,6 +721,7 @@ class OrderController {
 
 			// Remember current shipping method before resetting.
 			$chosenShippingMethods = WC()->session->get( 'chosen_shipping_methods' );
+			$chosenShippingMethods = is_array( $chosenShippingMethods ) ? $chosenShippingMethods : array();
 			$this->calculateShipping( $shippingAddress );
 
 			WC()->cart->calculate_totals();
@@ -777,10 +798,10 @@ class OrderController {
 			}
 
 			// set the recurring shipping method
-			if (class_exists('WC_Subscriptions_Cart')) {
-				foreach (\WC_Subscriptions_Cart::get_recurring_shipping_packages() as $cartKey => $packages) {
-					foreach ($packages as $packageKey => $package) {
-						$chosenShippingMethods[$packageKey] = $chosenShippingMethods[0];
+			if ( class_exists( 'WC_Subscriptions_Cart' ) && isset( $chosenShippingMethods[0] ) ) {
+				foreach ( \WC_Subscriptions_Cart::get_recurring_shipping_packages() as $cartKey => $packages ) {
+					foreach ( $packages as $packageKey => $package ) {
+						$chosenShippingMethods[ $packageKey ] = $chosenShippingMethods[0];
 					}
 				}
 			}
@@ -807,10 +828,13 @@ class OrderController {
 	 */
 	public function updateWCShippingMethod( $shippingMethods ) {
 		$chosenShippingMethods = WC()->session->get( 'chosen_shipping_methods' );
+		$chosenShippingMethods = is_array( $chosenShippingMethods ) ? $chosenShippingMethods : array();
 
 		if ( is_array( $shippingMethods ) ) {
 			foreach ( $shippingMethods as $idx => $value ) {
-				$chosenShippingMethods[ $idx ] = $value;
+				if ( is_string( $value ) ) {
+					$chosenShippingMethods[ $idx ] = $value;
+				}
 			}
 		}
 
@@ -880,7 +904,7 @@ class OrderController {
 	 * @param WC_Shipping_Rate $rate
 	 * @return string Formatted label with dollar sign
 	 */
-	public function getFormattedShippingLabel($rate) {
+	public function getFormattedShippingLabel($rate): string {
 		$currencyFormat = Util::getCurrencyFormat();
 
 		return $currencyFormat['currencyPrefix'] . $rate->get_cost() . $currencyFormat['currencySuffix'] . ':' . $rate->get_label();

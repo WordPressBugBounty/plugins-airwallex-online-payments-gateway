@@ -140,7 +140,7 @@
 		( function () {
 			var matchCodes = <?php echo wp_json_encode( $matchCodes, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT ); ?>;
 			var validationCopy = <?php echo wp_json_encode( $validationCopy, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT ); ?>;
-			var previewCopy = <?php echo wp_json_encode( $previewCopy ); ?>;
+			var previewCopy = <?php echo wp_json_encode( $previewCopy, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT ); ?>;
 			var basis = document.getElementById( 'awx_routing_basis' );
 			var enabled = document.getElementById( 'awx_routing_enabled' );
 			var table = document.querySelector( '.awx-routing-rules' );

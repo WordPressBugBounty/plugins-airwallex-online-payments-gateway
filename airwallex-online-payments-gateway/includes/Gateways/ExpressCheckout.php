@@ -3,10 +3,13 @@
 namespace Airwallex\Gateways;
 
 use Airwallex\Account\ClientFactory;
+use Airwallex\Account\ConnectedAccount;
 use Airwallex\Client\CardClient;
 use Airwallex\Gateways\Settings\AirwallexSettingsTrait;
 use Airwallex\Services\OrderService;
+use Airwallex\PayappsPlugin\CommonLibrary\Gateway\PluginService\Log as RemoteLog;
 use Airwallex\Services\LogService;
+use Airwallex\Services\PluginHelper;
 use Airwallex\Services\Util;
 use Exception;
 use WC_Payment_Gateway;
@@ -31,12 +34,11 @@ class ExpressCheckout extends WC_Payment_Gateway {
 	const APPLE_PAY                = 'apple_pay';
 	const GOOGLE_PAY               = 'google_pay';
 	const BUTTON_SIZE_MAP          = [
-		'default' => '40px',
-		'medium' => '48px',
+		'default' => '46px',
+		'small' => '40px',
 		'large' => '56px',
 	];
 	
-	const DOMAIN_REGISTRATION_FILE_URL = AIRWALLEX_PLUGIN_URL . '/apple-developer-merchantid-domain-association';
 	const REGISTER_DOMAIN_URL = '/app/acquiring/settings/apple-pay/add-domain';
 
 	protected $cardGateway;
@@ -47,7 +49,9 @@ class ExpressCheckout extends WC_Payment_Gateway {
 	protected $orderService;
 	protected $cacheService;
 	protected $cardClient;
-	public static $instance;
+	public ?LogService $logService = null;
+	public static ?self $instance = null;
+	private static bool $hooksRegistered = false;
 
 	public function __construct() {
 		$this->plugin_id          = AIRWALLEX_PLUGIN_NAME;
@@ -80,6 +84,7 @@ class ExpressCheckout extends WC_Payment_Gateway {
 		$this->cacheService              = CacheManager::getInstance();
 		$this->orderService              = OrderService::getInstance();
 		$this->cardClient                = CardClient::getInstance();
+		$this->logService                = LogService::getInstance();
 
 		$this->init_settings();
 		$this->init_form_fields();
@@ -88,6 +93,10 @@ class ExpressCheckout extends WC_Payment_Gateway {
 	}
 
 	public function registerHooks() {
+		if ( self::$hooksRegistered ) {
+			return;
+		}
+		self::$hooksRegistered = true;
 		add_filter( 'wc_airwallex_settings_nav_tabs', array( $this, 'adminNavTab' ), 12 );
 		add_action( 'woocommerce_airwallex_settings_checkout_' . $this->id, array( $this, 'enqueueAdminScripts' ) );
 		add_action( 'woocommerce_update_options_payment_gateways_' . $this->id, array($this, 'process_admin_options' ));
@@ -173,18 +182,18 @@ class ExpressCheckout extends WC_Payment_Gateway {
 					'default' => 'buy',
 					'disabled'    => !$isCardGatewayEnabled,
 				],
-				/*'appearance_size' => [
+				'appearance_size' => [
 					'title'       => __( 'Button Size', 'airwallex-online-payments-gateway' ),
 					'type' => 'select',
 					'class' => 'wc-enhanced-select',
 					'options' => [
-						'default' => __('Default (40px)', 'airwallex-online-payments-gateway'),
-						'medium' => __('Medium (48px)', 'airwallex-online-payments-gateway'),
+						'default' => __('Default (46px)', 'airwallex-online-payments-gateway'),
+						'small' => __('Small (40px)', 'airwallex-online-payments-gateway'),
 						'large' => __('Large (56px)', 'airwallex-online-payments-gateway'),
 					],
 					'default' => 'default',
 					'disabled'    => !$isCardGatewayEnabled,
-				],*/
+				],
 				'appearance_theme' => [
 					'title'       => __( 'Button Theme', 'airwallex-online-payments-gateway' ),
 					'type' => 'select',
@@ -276,7 +285,7 @@ class ExpressCheckout extends WC_Payment_Gateway {
 									?>
 								</label>
 								<span class="wc-awx-checkbox-spinner"></span>
-								<img class="wc-awx-checkbox-error-icon" src="<?php echo esc_url( AIRWALLEX_PLUGIN_URL . '/assets/images/critical_filled.svg' ); ?>"></img>
+								<img class="wc-awx-checkbox-error-icon" src="<?php echo esc_url( PluginHelper::getPluginUrl( 'assets/images/critical_filled.svg' ) ); ?>"></img>
 							</div>
 							<div class="wc-awx-checkbox-error-message <?php echo esc_attr("wc-awx-ec-payment-method-{$optionKey}-not-enabled"); ?>">
 								<?php echo wp_kses_post($this->paymentMethodNotEnabledMessage($optionValue)); ?>
@@ -304,7 +313,7 @@ class ExpressCheckout extends WC_Payment_Gateway {
 		return sprintf(
 			/* translators: Placeholder 1: Domain file download link. Placeholder 2: Close link tag. 3: Registration file host domain */
 			__('We could not add the domain file to your server. Please %1$s download the file %2$s and host it on your site at the following path: %3$s', 'airwallex-online-payments-gateway'),
-			'<a href="'. self::DOMAIN_REGISTRATION_FILE_URL .'" download>',
+			'<a href="' . esc_url( PluginHelper::getPluginUrl( 'apple-developer-merchantid-domain-association' ) ) . '" download>',
 			'</a>',
 			'<span class="wc-awx-ec-domain-file-host-path">$domain_name$/.well-known/apple-developer-merchantid-domain-association</span>'
 		);
@@ -348,8 +357,8 @@ class ExpressCheckout extends WC_Payment_Gateway {
 	}
 
 	public function getButtonSize() {
-		return 'default';
-		// return $this->get_option('appearance_size');
+		$size = $this->get_option('appearance_size', 'default');
+		return is_string($size) && isset(self::BUTTON_SIZE_MAP[$size]) ? $size : 'default';
 	}
 
 	public function getButtonTheme() {
@@ -397,7 +406,7 @@ class ExpressCheckout extends WC_Payment_Gateway {
 
 			return $data;
 		} catch (Exception $e) {
-			LogService::getInstance()->error(__METHOD__ . ' Cannot load the express checkout settings script data.', $e->getMessage());
+			LogService::getInstance()->error( 'Failed to load express checkout settings script data.', LogService::exceptionMetadata( $e ) );
 			return [];
 		}
 	}
@@ -457,7 +466,7 @@ class ExpressCheckout extends WC_Payment_Gateway {
 	?>
 		<div id="awx-express-checkout-wrapper" style="clear:both;padding-top:1.5em;display:none;">
 		<div class="awx-express-checkout-error"></div>
-			<?php if (is_checkout()) : ?>
+			<?php if (PluginHelper::isCheckoutPage()) : ?>
 				<fieldset id="awx-express-checkout-button" class="awx-express-checkout-button-set">
 				<legend><?php esc_html_e('Express Checkout', 'airwallex-online-payments-gateway'); ?></legend>
 			<?php else : ?>
@@ -474,7 +483,7 @@ class ExpressCheckout extends WC_Payment_Gateway {
 				</div>
 			<?php endif; ?>
 
-			<?php if (is_checkout()) : ?>
+			<?php if (PluginHelper::isCheckoutPage()) : ?>
 				</fieldset>
 			<?php else : ?>
 				</div>
@@ -515,7 +524,7 @@ class ExpressCheckout extends WC_Payment_Gateway {
 	 * @return boolean
 	 */
 	public function isCartOrCheckout() {
-		return is_cart() || ( is_checkout() && ( ! function_exists( 'is_order_received_page' ) || ! is_order_received_page() ) );
+		return is_cart() || ( PluginHelper::isCheckoutPage() && ( ! function_exists( 'is_order_received_page' ) || ! is_order_received_page() ) );
 	}
 
 	/**
@@ -530,7 +539,7 @@ class ExpressCheckout extends WC_Payment_Gateway {
 
 		if ( $this->isProduct() ) {
 			$product = $this->getProduct();
-			if ( \WC_Subscriptions_Product::is_subscription( $product ) ) {
+			if ( $product && \WC_Subscriptions_Product::is_subscription( $product ) ) {
 				return true;
 			}
 		} elseif ( $this->isCartOrCheckout() ) {
@@ -570,7 +579,7 @@ class ExpressCheckout extends WC_Payment_Gateway {
 			return false;
 		}
 
-		if (is_checkout()) {
+		if (PluginHelper::isCheckoutPage()) {
 			return $this->shouldShowButtonOnPage('checkout');
 		}
 
@@ -584,12 +593,13 @@ class ExpressCheckout extends WC_Payment_Gateway {
 		}
 
 		// Don't show if product on current page is not supported.
-		if ($this->isProduct() && !$this->isProductSupported($this->getProduct())) {
+		$product = $this->isProduct() ? $this->getProduct() : false;
+		if ($this->isProduct() && !$this->isProductSupported($product)) {
 			return false;
 		}
 
-		if ($this->isProduct() && in_array($this->getProduct()->get_type(), ['variable', 'variable-subscription'], true)) {
-			$stock_availability = array_column($this->getProduct()->get_available_variations(), 'is_in_stock');
+		if ($this->isProduct() && is_object($product) && in_array($product->get_type(), ['variable', 'variable-subscription'], true)) {
+			$stock_availability = array_column($product->get_available_variations(), 'is_in_stock');
 			// Don't show if all product variations are out-of-stock.
 			if (!in_array(true, $stock_availability, true)) {
 				return false;
@@ -624,11 +634,15 @@ class ExpressCheckout extends WC_Payment_Gateway {
 	public function getProduct() {
 		global $post;
 
+		if ( ! is_object( $post ) ) {
+			return false;
+		}
+
 		if (is_product()) {
 			return wc_get_product($post->ID);
 		} elseif (wc_post_content_has_shortcode('product_page')) {
 			// Get id from product_page shortcode.
-			preg_match('/\[product_page id="(?<id>\d+)"\]/', $post->post_content, $shortcode_match);
+			preg_match('/\[product_page id="(?<id>\d+)"\]/', (string) $post->post_content, $shortcode_match);
 
 			if (!isset($shortcode_match['id'])) {
 				return false;
@@ -712,7 +726,7 @@ class ExpressCheckout extends WC_Payment_Gateway {
 		foreach (WC()->cart->get_cart() as $cart_item_key => $cart_item) {
 			$_product = apply_filters('woocommerce_cart_item_product', $cart_item['data'], $cart_item, $cart_item_key);
 
-			if (!in_array($_product->get_type(), $this->getSupportedProductTypes(), true)) {
+			if (!is_object($_product) || !in_array($_product->get_type(), $this->getSupportedProductTypes(), true)) {
 				return false;
 			}
 		}
@@ -799,8 +813,12 @@ class ExpressCheckout extends WC_Payment_Gateway {
 	}
 
 	public function getActiveCardSchemes($countryCode, $currencyCode) {
-		$cacheKey = 'wc_airwallex_ec_card_schemas';
-		$schemes  = $this->cacheService->get( $cacheKey );
+		$cacheKey     = 'wc_airwallex_ec_card_schemas_' . strtoupper( (string) $countryCode ) . '_' . strtoupper( (string) $currencyCode );
+		$current      = ClientFactory::current();
+		$cacheService = $current instanceof ConnectedAccount
+			? ClientFactory::cacheServiceFor( $current )
+			: $this->cacheService;
+		$schemes      = $cacheService->get( $cacheKey );
 
 		if (!empty($schemes)) {
 			return $schemes;
@@ -817,6 +835,7 @@ class ExpressCheckout extends WC_Payment_Gateway {
 			],
 		];
 
+		$fetched = false;
 		try {
 			$activePaymentMethodTypeItems = (new GetPaymentMethodTypesList())
 				->setCacheTime(600)
@@ -842,9 +861,9 @@ class ExpressCheckout extends WC_Payment_Gateway {
 				}
 			}
 
-			$this->cacheService->set($cacheKey, $schemes, MINUTE_IN_SECONDS);
+			$fetched = true;
 		} catch (Exception $e) {
-			LogService::getInstance()->error(__METHOD__ . ' - Failed to get active card schemas.', $e->getMessage());
+			LogService::getInstance()->error( 'Failed to get active card schemes.', LogService::exceptionMetadata( $e ) );
 		}
 
 		$defaultNetworks = [ 'visa', 'mastercard', 'amex', 'unionpay', 'jcb', 'discover', 'diners', 'maestro' ];
@@ -857,14 +876,17 @@ class ExpressCheckout extends WC_Payment_Gateway {
 			}
 		}
 
+		if ( $fetched ) {
+			$cacheService->set( $cacheKey, $schemes, MINUTE_IN_SECONDS );
+		}
+
 		return $schemes;
 	}
 
-	public function isVirtualPurchase() {
+	public function isVirtualPurchase(): bool {
 		if ($this->isProduct()) {
-			/** @var \WC_Product $product */
 			$product = $this->getProduct();
-			return $product->is_virtual();
+			return is_object( $product ) && $product->is_virtual();
 		} elseif ($this->isCartOrCheckout()) {
 			foreach ( WC()->cart->get_cart_contents() as $item ) {
 				if ( isset( $item['data'] ) && method_exists( $item['data'], 'is_virtual' ) && !$item['data']->is_virtual() ) {
@@ -951,11 +973,11 @@ class ExpressCheckout extends WC_Payment_Gateway {
 				'googlePayEnabled' => $this->isMethodEnabled('google_pay'),
 				'applePayEnabled' => $this->isMethodEnabled('apple_pay'),
 				'supportedProductTypes' => $this->getSupportedProductTypes(),
-				'allowedCardNetworks' => $this->getActiveCardSchemes($countryCode, strtolower(get_woocommerce_currency())),
 				'merchantInfo' => array_merge(
 					$this->previewMerchantInfo(),
 					['businessName' => get_bloginfo('name')]
 				),
+				'allowedCardNetworks' => $this->getActiveCardSchemes($countryCode, strtolower((string) get_woocommerce_currency())),
 				'button' => [
 					'buttonType' => $this->getButtonType(),
 					'theme' => $this->getButtonTheme(),
@@ -976,12 +998,12 @@ class ExpressCheckout extends WC_Payment_Gateway {
 				'transactionId' => Util::generateUuidV4(),
 				'supports' => $this->supports,
 				'isShowButtonOnProductPage' => $this->shouldShowButtonOnPage('product_detail'),
-				'isCheckout' => is_checkout(),
+				'isCheckout' => PluginHelper::isCheckoutPage(),
 			];
 
 			return $data;
 		} catch (Exception $ex) {
-			LogService::getInstance()->error(__METHOD__ . ' Cannot load the express checkout script data', $ex->getMessage());
+			LogService::getInstance()->error( 'Failed to load express checkout script data.', LogService::exceptionMetadata( $ex ) );
 			return [];
 		}
 	}
@@ -991,7 +1013,7 @@ class ExpressCheckout extends WC_Payment_Gateway {
 	 *
 	 * @return bool
 	 */
-	public function is_capture_immediately() {
+	public function is_capture_immediately(): bool {
 		return in_array( $this->cardGateway->get_option( 'capture_immediately' ), array( true, 'yes' ), true );
 	}
 
@@ -1004,7 +1026,7 @@ class ExpressCheckout extends WC_Payment_Gateway {
 		return $paymentMethodName;
 	}
 
-	public function process_payment( $order_id ) {
+	public function process_payment( $order_id ): array {
 		// Create payment intent
 		$response = [];
 		try {
@@ -1065,21 +1087,30 @@ class ExpressCheckout extends WC_Payment_Gateway {
 				],
 			];
 		} catch ( Exception $e ) {
-			LogService::getInstance()->error( __METHOD__ . 'create payment intent failed', $e->getMessage(), WC()->session->get('airwallex_express_checkout_payment_method') );
+			LogService::getInstance()->error(
+				'Express checkout payment intent creation failed.',
+				LogService::exceptionMetadata( $e, array( 'order_id' => $order_id ) ),
+				(string) WC()->session->get( 'airwallex_express_checkout_payment_method' ),
+				RemoteLog::ON_PAYMENT_CREATION_ERROR
+			);
+			$errorMessage = __( 'Failed to complete payment.', 'airwallex-online-payments-gateway' );
+			wc_add_notice( $errorMessage, 'error' );
 			$response = [
+				'result'  => 'failure',
 				'success' => false,
-				'message' => __('Failed to complete payment.', 'airwallex-online-payments-gateway'),
+				'message' => $errorMessage,
 			];
 		}
 
 		return $response;
 	}
 
-	public static function getMetaData() {
+	public static function getMetaData(): array {
 		$settings = self::getSettings();
+		$settings = is_array( $settings ) ? $settings : array();
 
 		$data = [
-			'enabled' => isset($settings['enabled']) ? $settings['enabled'] : 'no',
+			'enabled' => isset($settings['enabled']) ? (string) $settings['enabled'] : 'no',
 			'methods' => isset($settings['payment_methods']) ? $settings['payment_methods'] : '',
 		];
 
@@ -1132,7 +1163,7 @@ class ExpressCheckout extends WC_Payment_Gateway {
 
 			include AIRWALLEX_PLUGIN_PATH . 'html/express-checkout-mini-cart-buttons.php';
 		} catch ( Exception $e ) {
-			LogService::getInstance()->error( __METHOD__, $e->getMessage());
+			LogService::getInstance()->error( 'Failed to render express checkout mini-cart buttons.', LogService::exceptionMetadata( $e ) );
 		}
 	}
 

@@ -6,6 +6,7 @@ use Airwallex\Account\AccountRepository;
 use Airwallex\Account\AccountRouter;
 use Airwallex\Account\ClientFactory;
 use Airwallex\PayappsPlugin\CommonLibrary\Exception\RequestException;
+use Airwallex\PayappsPlugin\CommonLibrary\Gateway\PluginService\Log as RemoteLog;
 use Airwallex\Services\LogService;
 use Airwallex\Services\OrderService;
 use Exception;
@@ -26,7 +27,7 @@ class POS extends AirwallexGatewayLocalPaymentMethod {
     const ROUTE_SLUG = 'airwallex_pos';
     const PAYMENT_METHOD_TYPE_NAME = 'pos';
 
-    protected static $instance = null;
+    protected static ?self $instance = null;
 
     public function __construct() {
         $this->id = 'airwallex_' . self::GATEWAY_ID;
@@ -49,7 +50,7 @@ class POS extends AirwallexGatewayLocalPaymentMethod {
         );
     }
 
-    public function getSettingsScriptData() {
+    public function getSettingsScriptData(): array {
         return [
             'nonce' => [
                 'getPOSTerminals' => wp_create_nonce('wc-airwallex-get-pos-terminals'),
@@ -70,7 +71,7 @@ class POS extends AirwallexGatewayLocalPaymentMethod {
         ];
     }
 
-    public function getBoundTerminal() {
+    public function getBoundTerminal(): array {
         $terminalId = $this->get_option('bind_' . Util::getEnvironmentStorageKey() . '_pos_device');
         if (empty($terminalId)) return [];
         try {
@@ -79,12 +80,12 @@ class POS extends AirwallexGatewayLocalPaymentMethod {
             $terminal = $this->retrieveTerminal($terminalId);
             return $this->getTerminalData($terminal);
         } catch (Exception $e) {
-            LogService::getInstance()->error(__METHOD__, $e->getMessage());
+            LogService::getInstance()->error( 'Failed to retrieve bound POS terminal.', LogService::exceptionMetadata( $e ), self::PAYMENT_METHOD_TYPE_NAME );
             return [];
         }
     }
 
-    public function getTerminalData($terminal) {
+    public function getTerminalData($terminal): array {
         return [
             'id' => $terminal->getId(),
             'nick_name' => $terminal->getNickname(),
@@ -108,7 +109,7 @@ class POS extends AirwallexGatewayLocalPaymentMethod {
             ClientFactory::forDefault();
             $terminals = (new GetTerminalList())->setPage($page)->setPageSize(5)->setStatus(StructTerminal::STATUS_ACTIVE)->send();
         } catch (Exception $e) {
-            LogService::getInstance()->error(__METHOD__, $e->getMessage());
+            LogService::getInstance()->error( 'Failed to retrieve POS terminals.', LogService::exceptionMetadata( $e ), self::PAYMENT_METHOD_TYPE_NAME );
             wp_send_json_success(array('data' => []));
         }
         $data = [];
@@ -120,8 +121,8 @@ class POS extends AirwallexGatewayLocalPaymentMethod {
         wp_send_json_success(array('data' => $data, 'page_after' => $terminals->getPageAfter(), 'page_before' => $terminals->getPageBefore()));
     }
 
-    public function get_form_fields() {
-        return apply_filters( // phpcs:ignore
+    public function get_form_fields(): array {
+        return (array) apply_filters( // phpcs:ignore
             'wc_airwallex_settings', // phpcs:ignore
             [
                 'enabled' => array(
@@ -156,14 +157,14 @@ class POS extends AirwallexGatewayLocalPaymentMethod {
         );
     }
 
-    public function getLPMMethodScriptData($data) {
+    public function getLPMMethodScriptData($data): array {
         $data['paymentMethods'][] = $this->id;
         $data['paymentMethodNames']['POS'] = __("POS", 'airwallex-online-payments-gateway');
 
         return $data;
     }
 
-    public function getPaymentMethod($order, $paymentIntentId) {
+    public function getPaymentMethod($order, $paymentIntentId): array {
         $billing = $this->getBillingDetail($order);
         $countryCode = isset($billing['address']['country_code']) ? $billing['address']['country_code'] : '';
 
@@ -181,7 +182,7 @@ class POS extends AirwallexGatewayLocalPaymentMethod {
         ];
     }
 
-    public function getPaymentMethodOptions() {
+    public function getPaymentMethodOptions(): array {
         return [
             'POS' => [
                 'auto_capture' => true,
@@ -189,15 +190,16 @@ class POS extends AirwallexGatewayLocalPaymentMethod {
         ];
     }
 
-    public function payment_fields() {
+    public function payment_fields(): void {
         echo sprintf(
             '<p style="display: flex; align-items: center;"><span>%s</span><span class="wc-airwallex-loader"></span></p>',
-            wp_kses_post($this->description)
+            wp_kses_post((string) $this->description)
         );
     }
 
 
-    public function process_payment($order_id) {
+    public function process_payment($order_id): array {
+        $order = null;
         try {
             $order = wc_get_order($order_id);
             if (empty($order)) {
@@ -222,8 +224,10 @@ class POS extends AirwallexGatewayLocalPaymentMethod {
                     'redirect' => $order->get_checkout_order_received_url(),
                 ];
             }
-            WC()->session->set('airwallex_order', $order_id);
-            WC()->session->set('airwallex_payment_intent_id', $paymentIntent->getId());
+            if (function_exists('WC') && WC() && WC()->session) {
+                WC()->session->set('airwallex_order', $order_id);
+                WC()->session->set('airwallex_payment_intent_id', $paymentIntent->getId());
+            }
             $order->update_meta_data(OrderService::META_KEY_INTENT_ID, $paymentIntent->getId());
             $order->save();
 
@@ -234,8 +238,18 @@ class POS extends AirwallexGatewayLocalPaymentMethod {
                 'redirect' => $order->get_checkout_order_received_url(),
             ];
         } catch (RequestException $e) {
-            OrderService::getInstance()->setTemporaryOrderStateAfterDecline($order);
-            LogService::getInstance()->error($e->getMessage(), __METHOD__);
+            if (is_object($order)) {
+                OrderService::getInstance()->setTemporaryOrderStateAfterDecline($order);
+            }
+            LogService::getInstance()->error(
+                'POS terminal payment request failed.',
+                LogService::exceptionMetadata(
+                    $e,
+                    array( 'order_id' => is_object( $order ) ? $order->get_id() : $order_id )
+                ),
+                self::PAYMENT_METHOD_TYPE_NAME,
+                RemoteLog::ON_PAYMENT_CONFIRMATION_ERROR
+            );
             $error = json_decode($e->getMessage(), true);
             if (is_array($error) && isset($error['code'])) {
                 if ($error['code'] === ProcessPaymentIntentInTerminal::ERROR_TERMINAL_UNAVAILABLE) {
@@ -247,8 +261,18 @@ class POS extends AirwallexGatewayLocalPaymentMethod {
             }
             throw new Exception(esc_html__('The terminal could not process this payment. Please try again, or check the order log for the underlying error code before contacting support.', 'airwallex-online-payments-gateway'));
         } catch (Exception $e) {
-            OrderService::getInstance()->setTemporaryOrderStateAfterDecline($order);
-            LogService::getInstance()->error(__METHOD__ . ' - process a payment in terminal.', $e->getMessage());
+            if (is_object($order)) {
+                OrderService::getInstance()->setTemporaryOrderStateAfterDecline($order);
+            }
+            LogService::getInstance()->error(
+                'POS terminal payment processing failed.',
+                LogService::exceptionMetadata(
+                    $e,
+                    array( 'order_id' => is_object( $order ) ? $order->get_id() : $order_id )
+                ),
+                self::PAYMENT_METHOD_TYPE_NAME,
+                RemoteLog::ON_PAYMENT_CONFIRMATION_ERROR
+            );
             throw new Exception(esc_html__('We could not reach the terminal to process this payment. Please check the terminal connection and try again.', 'airwallex-online-payments-gateway'));
         }
     }

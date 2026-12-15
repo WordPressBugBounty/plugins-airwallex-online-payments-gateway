@@ -24,7 +24,12 @@ use Airwallex\PayappsPlugin\CommonLibrary\Gateway\AWXClientAPI\PaymentIntent\Cre
 
 abstract class AbstractClient {
 	const CACHE_ACCESS_TOKEN_NAME = 'awxAuth';
+	const ORDER_TYPE_PHYSICAL     = 'physical';
+	const ORDER_TYPE_VIRTUAL      = 'virtual';
+	const ORDER_TYPE_MIXED        = 'mixed';
+	const ORDER_TYPE_OTHERS       = 'others';
 
+	protected static $instance = null;
 	protected $gateway;
 	protected $token;
 	protected $tokenExpiry;
@@ -32,7 +37,7 @@ abstract class AbstractClient {
 	/**
 	 * Get instance of the AbstractClient class.
 	 *
-	 * @return AbstractClient
+	 * @return static
 	 */
 	final public static function getInstance() {
 		if ( empty( static::$instance ) ) {
@@ -41,8 +46,9 @@ abstract class AbstractClient {
 		return static::$instance;
 	}
 
-	public function getPaymentDescriptor() {
-		return get_option( 'airwallex_payment_descriptor', Card::getDescriptorSetting());
+	public function getPaymentDescriptor(): string {
+		$descriptor = get_option( 'airwallex_payment_descriptor', Card::getDescriptorSetting() );
+		return is_string( $descriptor ) ? $descriptor : Card::getDescriptorSetting();
 	}
 
 	/**
@@ -73,40 +79,58 @@ abstract class AbstractClient {
 		return $token;
 	}
 
-	final public function testAuth($env = '', $clientId = '', $apiKey = '') {
+	final public function testAuth($env = '', $clientId = '', $apiKey = ''): bool {
 		if (empty($env) || empty($clientId) || empty($apiKey)) {
 			return false;
 		}
-		$apiEnv = Util::normalizeApiEnvironment( $env );
-		CommonLibraryInit::getInstance()->updateConfig([
-			'env' => $apiEnv,
-			'client_id' => $clientId,
-			'api_key' => $apiKey,
-		]);
+		$apiEnv    = Util::normalizeApiEnvironment( $env );
 		$cacheName = 'awxTestAuth_' . md5( $apiEnv . '-' . $clientId . '-' . $apiKey );
-		$token = CacheManager::getInstance()->get($cacheName);
-		if ($token) return true;
-		$token = '';
-		try {
-			$accessToken = (new Authentication())->send();
-			if ($accessToken && $accessToken->getToken()) {
-				$token = $accessToken->getToken();
-			}
-		} catch (Exception $e)  {
-			LogService::getInstance()->error('Authentication failed: ' . $e->getMessage(), __METHOD__);
+		$cached    = CacheManager::getInstance()->get( $cacheName );
+		if ( ! empty( $cached ) ) {
+			return true;
 		}
-		CacheManager::getInstance()->set($cacheName, $token, $token ? 25 * MINUTE_IN_SECONDS : MINUTE_IN_SECONDS);
-		return !empty($token);
+		return (bool) Util::withPreservedInit(
+			function () use ( $apiEnv, $clientId, $apiKey, $cacheName ): bool {
+				CommonLibraryInit::getInstance()->updateConfig(
+					array(
+						'env'       => $apiEnv,
+						'client_id' => $clientId,
+						'api_key'   => $apiKey,
+					)
+				);
+				$token = '';
+				try {
+					$accessToken = ( new Authentication() )->send();
+					if ( $accessToken && $accessToken->getToken() ) {
+						$token = $accessToken->getToken();
+					}
+				} catch ( Exception $e ) {
+					LogService::getInstance()->error( 'Authentication failed.', LogService::exceptionMetadata( $e ), '', RemoteLog::ON_CONNECTION_ERROR );
+				}
+				// Cache only authentication status and account_id, never the raw Bearer JWT.
+				$entry = '' !== $token
+					? array(
+						'authenticated' => true,
+						'account_id'    => Util::accountIdFromJwt( $token ),
+					)
+					: '';
+				CacheManager::getInstance()->set( $cacheName, $entry, '' !== $token ? 25 * MINUTE_IN_SECONDS : MINUTE_IN_SECONDS );
+				return '' !== $token;
+			}
+		);
 	}
 
-	public function getAuthenticatedAccountId( $env = '', $clientId = '', $apiKey = '' ) {
+	public function getAuthenticatedAccountId( $env = '', $clientId = '', $apiKey = '' ): string {
 		if ( ! $this->testAuth( $env, $clientId, $apiKey ) ) {
 			return '';
 		}
 		$apiEnv    = Util::normalizeApiEnvironment( $env );
 		$cacheName = 'awxTestAuth_' . md5( $apiEnv . '-' . $clientId . '-' . $apiKey );
-		$token     = CacheManager::getInstance()->get( $cacheName );
-		return Util::accountIdFromJwt( is_string( $token ) ? $token : '' );
+		$cached    = CacheManager::getInstance()->get( $cacheName );
+		if ( is_array( $cached ) && isset( $cached['account_id'] ) ) {
+			return (string) $cached['account_id'];
+		}
+		return Util::accountIdFromJwt( is_string( $cached ) ? $cached : '' );
 	}
 
 	/**
@@ -125,7 +149,10 @@ abstract class AbstractClient {
 		if ( empty( $customerId ) ) {
 			$customerId = null;
 		}
-		$order       = wc_get_order( (int) $orderId );
+		$order = wc_get_order( (int) $orderId );
+		if ( ! $order ) {
+			throw new Exception( 'Order not found: ' . (int) $orderId );
+		}
 		$orderNumber = $order->get_meta( '_order_number' );
 		$orderNumber = $orderNumber ? $orderNumber : $orderId;
 		$sessionId = CheckoutFunnelLog::sessionIdFromRequest();
@@ -138,22 +165,21 @@ abstract class AbstractClient {
 		$order->update_meta_data( OrderService::META_KEY_CHECKOUT_SESSION, $sessionId );
 		$order->save_meta_data();
 
-		$url = WC()->api_request_url( Main::ROUTE_SLUG_CONFIRMATION );
+		$url = (string) WC()->api_request_url( Main::ROUTE_SLUG_CONFIRMATION );
 		$url .= strpos($url, '?') !== false ? '&' : '?';
-		$url .= 'order_id=' . rawurlencode( (string) $orderId ) . '&order_ref=' . rawurlencode( $order->get_order_key() );
+		$url .= 'order_id=' . rawurlencode( (string) $orderId ) . '&order_ref=' . rawurlencode( (string) $order->get_order_key() );
 		$data        = array(
 			'amount'            => $amount,
 			'currency'          => $order->get_currency(),
-			'descriptor'        => strtr( $this->getPaymentDescriptor(), array( '%order%' => $orderId, '%order number%' => $order->get_order_number() ) ),
+			'descriptor'        => strtr( $this->getPaymentDescriptor(), array( '%order%' => (string) $orderId, '%order number%' => (string) $order->get_order_number() ) ),
 			'metadata'          => array(
 				'wp_order_id'     => $orderId,
 				'wp_instance_key' => Main::getInstanceKey(),
-			),
+			) + ( function_exists( 'is_multisite' ) && is_multisite() && function_exists( 'get_current_blog_id' )
+				? array( 'wp_blog_id' => (int) get_current_blog_id() )
+				: array() ),
 			'merchant_order_id' => $orderNumber,
 			'return_url'        => $url,
-			'order'             => array(
-				'type' => 'physical_goods',
-			),
 			'request_id'        => uniqid(),
 		)
 			+ ( null !== $customerId ? array( 'customer_id' => $customerId ) : array() );
@@ -199,37 +225,50 @@ abstract class AbstractClient {
 						->send();
 				}
 			} catch (\Exception $e) {
-				RemoteLog::error( 'Error update customer failed: ' . $e->getMessage() );
+				LogService::remoteError(
+					'Failed to update Airwallex customer.',
+					RemoteLog::ON_CUSTOMER_ERROR,
+					LogService::exceptionMetadata( $e, array( 'order_id' => $order->get_id() ) )
+				);
 			} catch (\Error $e) {
-				RemoteLog::error( 'Error update customer failed: ' . $e->getMessage() );
+				LogService::remoteError(
+					'Failed to update Airwallex customer.',
+					RemoteLog::ON_CUSTOMER_ERROR,
+					LogService::exceptionMetadata( $e, array( 'order_id' => $order->get_id() ) )
+				);
 			}
 		}
 
 		// Set order details
 		$orderData = array(
-			'type'     => 'physical_goods',
+			'type'     => self::ORDER_TYPE_OTHERS,
 			'products' => array(),
 		);
 
-		$orderItemTotal = 0;
+		$orderItemTotal   = 0;
+		$hasPhysicalItem  = false;
+		$hasVirtualItem   = false;
+		$hasOtherLineItem = false;
 
 		$orderItemTypes = array( 'line_item', 'shipping', 'fee', 'tax' );
 		foreach ( $orderItemTypes as $type ) {
 			foreach ( $order->get_items( $type ) as $item ) {
 				if ($item->get_quantity() <= 0) continue;
+				$itemName = (string) $item->get_name();
 				$itemDetail = array(
-					'name'       => ( mb_strlen( $item->get_name() ) <= 120 ? $item->get_name() : mb_substr( $item->get_name(), 0, 117 ) . '...' ),
-					'desc'       => $item->get_name(),
+					'name'       => ( mb_strlen( $itemName ) <= 120 ? $itemName : mb_substr( $itemName, 0, 117 ) . '...' ),
+					'desc'       => $itemName,
 					'quantity'   => $item->get_quantity(),
 					'sku'        => '',
 					'type'       => $item->get_type(),
 					'unit_price' => is_callable( array( $item, 'get_total' ) ) ? $item->get_total() : 0,
 				);
 
-				if ( $item->is_type( 'line_item' ) ) {
+				$isLineItem = $item->is_type( 'line_item' );
+				if ( $isLineItem && is_callable( array( $item, 'get_product' ) ) ) {
 					$product = $item->get_product();
 					if ( ! empty( $product ) ) {
-						$itemDetail['sku'] = Util::truncateString( $product->get_sku(), 117, '...' );
+						$itemDetail['sku'] = Util::truncateString( (string) $product->get_sku(), 117, '...' );
 						$itemDetail['type'] = $product->is_virtual() ? 'virtual' : 'physical';
 						// Include the product page URL in the order so it is reported to Airwallex.
 						$productUrl = $product->get_permalink();
@@ -241,18 +280,31 @@ abstract class AbstractClient {
 						$itemDetail['unit_price'] /= $itemDetail['quantity'];
 					}
 				} elseif ( $item->is_type( 'shipping' ) ) {
-					$itemDetail['sku'] = $item->get_method_id();
+					$itemDetail['sku'] = is_callable( array( $item, 'get_method_id' ) ) ? (string) $item->get_method_id() : '';
 				} elseif ( $item->is_type( 'tax' ) ) {
-					$itemDetail['unit_price'] = $item->get_tax_total() + $item->get_shipping_tax_total();
+					$taxTotal         = is_callable( array( $item, 'get_tax_total' ) ) ? (float) $item->get_tax_total() : 0.0;
+					$shippingTaxTotal = is_callable( array( $item, 'get_shipping_tax_total' ) ) ? (float) $item->get_shipping_tax_total() : 0.0;
+					$itemDetail['unit_price'] = $taxTotal + $shippingTaxTotal;
 				}
 
 				if ( $itemDetail['unit_price'] >= 0 ) {
 					$itemDetail['unit_price'] = Util::round( $itemDetail['unit_price'], wc_get_price_decimals() );
 					$orderData['products'][]  = $itemDetail;
 					$orderItemTotal += $itemDetail['unit_price'] * $itemDetail['quantity'];
+					if ( $isLineItem ) {
+						if ( 'physical' === $itemDetail['type'] ) {
+							$hasPhysicalItem = true;
+						} elseif ( 'virtual' === $itemDetail['type'] ) {
+							$hasVirtualItem = true;
+						} else {
+							$hasOtherLineItem = true;
+						}
+					}
 				}
 			}
 		}
+
+		$orderData['type'] = $this->resolveOrderType( $hasPhysicalItem, $hasVirtualItem, $hasOtherLineItem );
 
 		if ($amount - $orderItemTotal >= 0.0001) {
 			$orderData['products'][] = array(
@@ -275,7 +327,7 @@ abstract class AbstractClient {
 			$orderData['shipping'] = array(
 				'first_name'      => $order->get_shipping_first_name(),
 				'last_name'       => $order->get_shipping_last_name(),
-				'shipping_method' => Util::truncateString($order->get_shipping_method(), 117, '...'),
+				'shipping_method' => Util::truncateString((string) $order->get_shipping_method(), 117, '...'),
 			);
 			if ( $order->get_shipping_city() && $order->get_shipping_country() && $order->get_shipping_address_1() ) {
 				$orderData['shipping']['address'] = $shippingAddress;
@@ -292,7 +344,7 @@ abstract class AbstractClient {
 			$orderData['shipping'] = array(
 				'first_name'      => $order->get_billing_first_name(),
 				'last_name'       => $order->get_billing_last_name(),
-				'shipping_method' => Util::truncateString($order->get_shipping_method(), 117, '...'),
+				'shipping_method' => Util::truncateString((string) $order->get_shipping_method(), 117, '...'),
 			);
 			if ( $order->get_billing_city() && $order->get_billing_country() && $order->get_billing_address_1() ) {
 				$orderData['shipping']['address'] = $billingAddress;
@@ -323,7 +375,7 @@ abstract class AbstractClient {
 					return $liveIntent;
 				}
 			} catch ( Exception $e ) {
-				LogService::getInstance()->error('retrieve cached intent failed: ' . $e->getMessage(), __METHOD__);
+				LogService::getInstance()->error( 'Failed to retrieve cached payment intent.', LogService::exceptionMetadata( $e, array( 'order_id' => $order->get_id(), 'payment_intent_id' => $intent->getId() ) ), (string) $paymentMethodType );
 			}
 		}
 
@@ -345,7 +397,7 @@ abstract class AbstractClient {
 					}
 				}
 			} catch (Exception $e) {
-				LogService::getInstance()->error('handle old intent failed: ' . $e->getMessage(), __METHOD__);
+				LogService::getInstance()->error( 'Failed to handle previous payment intent.', LogService::exceptionMetadata( $e, array( 'order_id' => $order->get_id(), 'payment_intent_id' => $paymentIntentId ) ), (string) $paymentMethodType );
 			}
 		}
 
@@ -389,7 +441,17 @@ abstract class AbstractClient {
 			$this->savePaymentIntentToCache( $data, $newPaymentIntent );
 			return $newPaymentIntent;
 		} catch ( Exception $e ) {
-			RemoteLog::error( 'Create payment intent failed: ' . $e->getMessage(), RemoteLog::ON_PAYMENT_CREATION_ERROR);
+			LogService::remoteError(
+				'Failed to create payment intent.',
+				RemoteLog::ON_PAYMENT_CREATION_ERROR,
+				LogService::exceptionMetadata(
+					$e,
+					array(
+						'order_id'       => $order->get_id(),
+						'payment_method' => LogService::normalizePaymentMethod( $paymentMethodType ),
+					)
+				)
+			);
 			throw new Exception( esc_html( 'Create payment intent failed: ' . $e->getMessage() ) );
 		}
 	}
@@ -400,6 +462,22 @@ abstract class AbstractClient {
 		}
 		$key = 'payment-intent-' . md5( serialize( $data ) ); // phpcs:ignore
 		return CacheManager::getInstance()->set( $key, $paymentIntent );
+	}
+
+	private function resolveOrderType( bool $hasPhysical, bool $hasVirtual, bool $hasOther ): string {
+		if ( $hasPhysical && $hasVirtual ) {
+			return self::ORDER_TYPE_MIXED;
+		}
+		if ( $hasOther ) {
+			return self::ORDER_TYPE_OTHERS;
+		}
+		if ( $hasPhysical ) {
+			return self::ORDER_TYPE_PHYSICAL;
+		}
+		if ( $hasVirtual ) {
+			return self::ORDER_TYPE_VIRTUAL;
+		}
+		return self::ORDER_TYPE_OTHERS;
 	}
 
 	private function intentMatchesOrderAmount( StructPaymentIntent $paymentIntent, $amount, $currency ) {
@@ -440,13 +518,13 @@ abstract class AbstractClient {
 		);
 	}
 
-	protected function getMetaData() {
+	protected function getMetaData(): array {
 		return [
 			'plugin_info' => wp_json_encode([
 				'php_version' => phpversion(),
-				'wordpress_version' => function_exists('get_bloginfo') ? get_bloginfo('version') : '',
+				'wordpress_version' => function_exists('get_bloginfo') ? (string) get_bloginfo('version') : '',
 				'woo_commerce_version' => defined( 'WC_VERSION' ) ? WC_VERSION : '',
-				'payment_form_template' => get_option( 'airwallex_payment_page_template', 'default' ),
+				'payment_form_template' => (string) get_option( 'airwallex_payment_page_template', 'default' ),
 				'express_checkout' => ExpressCheckout::getMetaData(),
 				'plugin_version' => AIRWALLEX_VERSION,
 			]),

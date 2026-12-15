@@ -4,6 +4,7 @@ namespace Airwallex\Gateways\Blocks;
 
 use Airwallex\Account\AccountRouter;
 use Airwallex\Gateways\Card;
+use Airwallex\Services\PluginHelper;
 use Airwallex\Services\Util;
 use Automattic\WooCommerce\Blocks\Payments\PaymentResult;
 use Automattic\WooCommerce\Blocks\Payments\PaymentContext;
@@ -19,8 +20,9 @@ class AirwallexCardWCBlockSupport extends AirwallexWCBlockSupport {
 	/**
 	 * Initializes the payment method type.
 	 */
-	public function initialize() {
-		$this->settings = get_option( 'airwallex-online-payments-gatewayairwallex_card_settings', array() );
+	public function initialize(): void {
+		$settings       = get_option( 'airwallex-online-payments-gatewayairwallex_card_settings', array() );
+		$this->settings = is_array( $settings ) ? $settings : array();
 		$this->enabled  = ! empty( $this->settings['enabled'] ) && in_array( $this->settings['enabled'], array( 'yes', 1, true, '1' ), true ) ? 'yes' : 'no';
 		$this->gateway  = Card::getInstance();
 		add_action( 'woocommerce_rest_checkout_process_payment_with_context', array( $this, 'addPaymentIntent' ), 998, 2 );
@@ -32,8 +34,8 @@ class AirwallexCardWCBlockSupport extends AirwallexWCBlockSupport {
 	 *
 	 * @return void
 	 */
-	public function enqueue_style() {
-		if (!is_checkout()) {
+	public function enqueue_style(): void {
+		if (!PluginHelper::isCheckoutPage()) {
 			return;
 		}
 
@@ -45,7 +47,7 @@ class AirwallexCardWCBlockSupport extends AirwallexWCBlockSupport {
 	 *
 	 * @return array
 	 */
-	public function get_payment_method_script_handles() {
+	public function get_payment_method_script_handles(): array {
 		$this->enqueue_style();
 
 		return parent::get_payment_method_script_handles();
@@ -54,16 +56,16 @@ class AirwallexCardWCBlockSupport extends AirwallexWCBlockSupport {
 	/**
 	 * Returns an associative array of data to be exposed for the payment method's client side.
 	 */
-	public function get_payment_method_data() {
+	public function get_payment_method_data(): array {
 		$this->enqueue_style();
 		$data = array(
 			'enabled'             => $this->is_active(),
 			'name'                => $this->name,
 			'title'               => $this->settings['title'] ?? '',
-			'description'         => $this->settings['description'],
+			'description'         => $this->settings['description'] ?? '',
 			'checkout_form_type'  => $this->getCheckoutFormType(),
 			'payment_descriptor'  => $this->settings['payment_descriptor'] ?? '',
-			'capture_immediately' => in_array( $this->settings['capture_immediately'], array( true, 'yes' ), true ),
+			'capture_immediately' => isset( $this->settings['capture_immediately'] ) ? in_array( $this->settings['capture_immediately'], array( true, 'yes' ), true ) : true,
 			'environment'         => $this->gateway->is_sandbox() ? Util::ENV_SANDBOX : Util::ENV_PROD,
 			'locale'              => Util::getLocale(),
 			'confirm_url'         => $this->gateway->get_payment_confirmation_url(),
@@ -75,7 +77,7 @@ class AirwallexCardWCBlockSupport extends AirwallexWCBlockSupport {
 			'is_funnelkit_active' => $this->gateway->is_funnelkit_active(),
 			'tokens'              => $this->gateway->savedTokens(),
 			'routing'             => ( new AccountRouter() )->savedCardRoutingPayload(),
-			'currency'            => get_woocommerce_currency(),
+			'currency'            => (string) get_woocommerce_currency(),
 			'getTokensAjaxUrl'    => \WC_AJAX::get_endpoint( 'airwallex_get_tokens' ),
 			'getTokensNonce'      => wp_create_nonce( 'wc-airwallex-get-tokens' ),
 		);
@@ -129,10 +131,14 @@ class AirwallexCardWCBlockSupport extends AirwallexWCBlockSupport {
 			wc_clear_notices();
 
 			// Handle result.
-			$result->set_status( isset( $gateway_result['result'] ) && 'success' === $gateway_result['result'] ? 'success' : 'failure' );
+			$isSuccess = isset( $gateway_result['result'] ) && 'success' === $gateway_result['result'];
+			$result->set_status( $isSuccess ? 'success' : 'failure' );
 
 			// set payment_details from result.
 			$result->set_payment_details( array_merge( $result->payment_details, $gateway_result ) );
+			if ( $isSuccess && ! empty( $gateway_result['redirect'] ) && is_string( $gateway_result['redirect'] ) ) {
+				$result->set_redirect_url( $gateway_result['redirect'] );
+			}
 		}
 	}
 
@@ -157,12 +163,12 @@ class AirwallexCardWCBlockSupport extends AirwallexWCBlockSupport {
 	 *
 	 * @return string
 	 */
-	public function getCheckoutFormType() {
+	public function getCheckoutFormType(): string {
 		if ( class_exists( '\Automattic\WooCommerce\Blocks\Package' )
 			&& version_compare( \Automattic\WooCommerce\Blocks\Package::get_version(), '9.7.0', '<' ) ) {
 				return 'redirect';
 		}
 
-		return $this->settings['checkout_form_type'];
+		return isset( $this->settings['checkout_form_type'] ) && '' !== (string) $this->settings['checkout_form_type'] ? (string) $this->settings['checkout_form_type'] : 'inline';
 	}
 }

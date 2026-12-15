@@ -59,6 +59,7 @@ jQuery(function ($) {
 			appleScript.async  = true;
 			appleScript.onload = () => {
 				if (window.ApplePaySession) {
+					airwallexExpressCheckoutSettings.setButtonHeight();
 					$('.awx-apple-pay-btn').show();
 				}
 			};
@@ -294,11 +295,15 @@ jQuery(function ($) {
 				airwallexConnectionFlow.startConnectionFlow();
 			});
 
-			$('#airwallex-online-payments-gatewayairwallex_general_enable_sandbox').on('change', function() {
+			const $sandboxCheckbox = $('#airwallex-online-payments-gatewayairwallex_general_enable_sandbox');
+			$sandboxCheckbox.on('change', function() {
 				airwallexConnectionFlow.updateCredentialFields();
 				airwallexConnectionFlow.testConnection();
 				airwallexConnectionFlow.initializeCheckboxState();
 				airwallexConnectionFlow.toggleConnectionMethod();
+			});
+			$sandboxCheckbox.closest('form').on('submit', function() {
+				$sandboxCheckbox.prop('disabled', false);
 			});
 
 			$('.wc-airwallex-connect-api-key-button').on('click', function(e: JQuery.ClickEvent) {
@@ -382,6 +387,7 @@ jQuery(function ($) {
 				// eslint-disable-next-line @typescript-eslint/no-explicit-any
 			}).fail(function (error: any) {
 				console.log(error);
+				airwallexConnectionFlow.toggleConnected(false);
 				airwallexConnectionFlow.displayAlert();
 				airwallexConnectionFlow.toggleLoadingSpinner(ele, false);
 				airwallexConnectionFlow.toggleConnectedAccount();
@@ -413,7 +419,7 @@ jQuery(function ($) {
 			if ('prod' === env) {
 				$('.wc-airwallex-account-name').text(awxAdminSettings.apiSettings.accountName.prod);
 			} else {
-				$('.wc-airwallex-account-name').text(awxAdminSettings.apiSettings.accountName.sandbox);
+				$('.wc-airwallex-account-name').text(awxAdminSettings.apiSettings.accountName.sandbox ?? awxAdminSettings.apiSettings.accountName.demo ?? '');
 			}
 			if ($('#awx-account-connected').is(':visible')) {
 				$('.wc-airwallex-connect-button-label').text(awxAdminSettings.apiSettings.connectButtonText.manage);
@@ -424,7 +430,9 @@ jQuery(function ($) {
 
 		initializeCheckboxState: function() {
 			const env = airwallexConnectionFlow.getEnv();
-			const useApiKey = awxAdminSettings.apiSettings.useApiKey[env];
+			const useApiKey = 'prod' === env
+				? awxAdminSettings.apiSettings.useApiKey.prod
+				: (awxAdminSettings.apiSettings.useApiKey.sandbox ?? awxAdminSettings.apiSettings.useApiKey.demo);
 			$('.wc-airwallex-use-api-key-checkbox').prop('checked', useApiKey === 'yes');
 		},
 
@@ -441,7 +449,6 @@ jQuery(function ($) {
 			$('.wc-airwallex-connect-button').closest('tr').hide();
 			$('#airwallex-online-payments-gatewayairwallex_general_client_id').closest('tr').show();
 			$('#airwallex-online-payments-gatewayairwallex_general_api_key').closest('tr').show();
-			$('#airwallex-online-payments-gatewayairwallex_general_webhook_secret').closest('tr').show();
 			$('#wc-airwallex-connect-api-key-button-row').show();
 		},
 
@@ -449,7 +456,6 @@ jQuery(function ($) {
 			$('.wc-airwallex-connect-button').closest('tr').show();
 			$('#airwallex-online-payments-gatewayairwallex_general_client_id').closest('tr').hide();
 			$('#airwallex-online-payments-gatewayairwallex_general_api_key').closest('tr').hide();
-			$('#airwallex-online-payments-gatewayairwallex_general_webhook_secret').closest('tr').hide();
 			$('#wc-airwallex-connect-api-key-button-row').hide();
 		},
 
@@ -460,13 +466,11 @@ jQuery(function ($) {
 
 			const $clientIdField = $('#airwallex-online-payments-gatewayairwallex_general_client_id');
 			const $apiKeyField = $('#airwallex-online-payments-gatewayairwallex_general_api_key');
-			const $webhookSecretField = $('#airwallex-online-payments-gatewayairwallex_general_webhook_secret');
 
 			const clientId = $.trim($clientIdField.val() as string);
 			const apiKey = $.trim($apiKeyField.val() as string);
-			const webhookSecret = $.trim($webhookSecretField.val() as string);
 
-			if (!clientId || !apiKey || !webhookSecret) {
+			if (!clientId || !apiKey) {
 				$message.removeClass('success error').addClass('error')
 					.empty()
 					.append($('<span style="color: #dc3232;"></span>').text(i18n.requiredFields))
@@ -490,20 +494,30 @@ jQuery(function ($) {
 				},
 				url: awxAdminSettings.apiSettings.ajaxUrl.connectionTest,
 			}).done(function (response: { success?: boolean; message?: string }) {
-				$button.prop('disabled', false);
-
 				if (response.success) {
 					window.onbeforeunload = null;
 					$(window).off('beforeunload');
+
+					if (i18n.successMessage) {
+						$message.removeClass('error').addClass('success')
+							.empty()
+							.append($('<span style="color: #46b450;"></span>').text(i18n.successMessage))
+							.show();
+					}
 
 					const $form = $clientIdField.closest('form');
 					if ($form.length) {
 						if (!$form.find('input[name="save"]').length) {
 							$form.append('<input type="hidden" name="save" value="Save changes">');
 						}
+						$form.find('input[name="awx_connect_api_key"]').remove();
+						$form.append('<input type="hidden" name="awx_connect_api_key" value="1">');
 						$form.trigger('submit');
+					} else {
+						$button.prop('disabled', false);
 					}
 				} else {
+					$button.prop('disabled', false);
 					$message.removeClass('success').addClass('error')
 						.empty()
 						.append($('<span style="color: #dc3232;"></span>').text(response.message || i18n.failedMessage))
@@ -534,13 +548,14 @@ jQuery(function ($) {
 
 		updateCredentialFields: function() {
 			const env = airwallexConnectionFlow.getEnv();
-			const credentials = awxAdminSettings.apiSettings.credentials[env];
+			const credentials = 'prod' === env
+				? awxAdminSettings.apiSettings.credentials.prod
+				: (awxAdminSettings.apiSettings.credentials.sandbox ?? awxAdminSettings.apiSettings.credentials.demo);
 			const mask = awxAdminSettings.apiSettings.secretMask || '';
 
 			if (credentials) {
 				$('#airwallex-online-payments-gatewayairwallex_general_client_id').val(credentials.client_id || '');
 				$('#airwallex-online-payments-gatewayairwallex_general_api_key').val(credentials.api_key_set ? mask : '');
-				$('#airwallex-online-payments-gatewayairwallex_general_webhook_secret').val(credentials.webhook_secret_set ? mask : '');
 			}
 		}
 	};

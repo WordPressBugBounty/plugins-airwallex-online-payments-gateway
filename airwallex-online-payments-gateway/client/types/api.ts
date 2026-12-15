@@ -120,6 +120,7 @@ export interface PlaceOrderResponse {
     redirect_url?: string;
     messages?: string;
     payload?: {
+        orderId?: string | number;
         createConsent?: boolean;
         clientSecret: string;
         confirmationUrl: string;

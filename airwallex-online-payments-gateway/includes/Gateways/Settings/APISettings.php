@@ -3,12 +3,13 @@
 namespace Airwallex\Gateways\Settings;
 
 use Airwallex\Account\AccountRepository;
+use Airwallex\Account\ClientFactory;
 use Airwallex\Account\ConnectedAccount;
-use Airwallex\Client\AdminClient;
 use Airwallex\Gateways\Settings\AbstractAirwallexSettings;
-use Airwallex\Main;
 use Airwallex\Services\LogService;
+use Airwallex\Services\PluginHelper;
 use Airwallex\Services\Util;
+use Airwallex\Services\WebhookProvisioningService;
 use WC_AJAX;
 use Airwallex\Gateways\Card;
 
@@ -20,6 +21,12 @@ class APISettings extends AbstractAirwallexSettings {
 	const ID = 'airwallex_general';
 	const CONNECTION_FAILED_HELP_LINK = 'https://www.airwallex.com/docs/payments__plugins__woocommerce__install-the-woocommerce-plugin#configure-api-settings-and-webhooks';
 	const SECRET_MASK = '********';
+
+	private static bool $suppressWebhookNotice = false;
+
+	public static function shouldSuppressWebhookNotice(): bool {
+		return self::$suppressWebhookNotice;
+	}
 
 	public function __construct() {
 		$this->id          = self::ID;
@@ -101,7 +108,7 @@ class APISettings extends AbstractAirwallexSettings {
 					__('We were unable to connect the Airwallex account as the business information of the account does not match this WooCommerce store. You can still connect the account using its unique client ID and API key, or connect a different account. %1$sLearn more%2$s', 'airwallex-online-payments-gateway'),
 					'<a href="' . self::CONNECTION_FAILED_HELP_LINK . '" target="_blank">',
 					'</a>'
-                ),
+				),
 				'class' => 'wc-airwallex-connection-alert wc-airwallex-connection-failed',
 				'showDismiss' => true,
 			],
@@ -116,7 +123,7 @@ class APISettings extends AbstractAirwallexSettings {
 				'title' => __('Unique Client ID', 'airwallex-online-payments-gateway'),
 				'type' => 'text',
 				'description' => '',
-				'default' => Util::getClientId(),
+				'default' => '',
 				'id' => 'airwallex_client_id',
 				'value' => Util::getClientId(),
 			),
@@ -126,14 +133,6 @@ class APISettings extends AbstractAirwallexSettings {
 				'description' => '',
 				'default' => '',
 				'id' => 'airwallex_api_key',
-				'value' => '',
-			),
-			'webhook_secret' => array(
-				'title' => __('Webhook Secret', 'airwallex-online-payments-gateway'),
-				'type' => 'password',
-				'description' => __('Webhook URL:', 'airwallex-online-payments-gateway') . WC()->api_request_url( Main::ROUTE_SLUG_WEBHOOK ),
-				'default' => '',
-				'id' => 'airwallex_webhook_secret',
 				'value' => '',
 			),
 			'connect_via_api_key' => array(
@@ -220,12 +219,18 @@ class APISettings extends AbstractAirwallexSettings {
 
 		if ( $this->multipleAccountsConnected() ) {
 			unset(
+				$this->form_fields['use_api_key_connection'],
 				$this->form_fields['client_id'],
 				$this->form_fields['api_key'],
-				$this->form_fields['webhook_secret'],
 				$this->form_fields['connect_via_api_key']
 			);
 		}
+	}
+
+	public function outputOptions() {
+		$this->init_form_fields();
+		$this->init_settings();
+		parent::outputOptions();
 	}
 
 	public function displayCustomHeader() {
@@ -233,30 +238,30 @@ class APISettings extends AbstractAirwallexSettings {
 		$this->renderMultiAccountNotice();
 	}
 
-	private function multipleAccountsConnected() {
+	private function multipleAccountsConnected( string $env = '' ): bool {
 		$repository = new AccountRepository();
 		if ( ! $repository->registryExists() ) {
 			return false;
 		}
-		return count( $repository->listAccounts( Util::getEnvironment() ) ) > 1;
+		return count( $repository->listAccounts( '' !== $env ? $env : Util::getEnvironment() ) ) > 1;
 	}
 
 	private function renderMultiAccountNotice() {
-		$repository = new AccountRepository();
+		$repository  = new AccountRepository();
 		$accountsUrl = admin_url( 'admin.php?page=wc-settings&tab=checkout&section=airwallex_accounts' );
 
-		if ( ! $repository->registryExists() ) {
-			if ( Util::isNewClient() ) {
+		if ( $repository->registryExists() ) {
+			$count = count( $repository->listAccounts( Util::getEnvironment() ) );
+			if ( $count > 1 ) {
+				include AIRWALLEX_PLUGIN_PATH . 'html/admin/connected-accounts-notice.php';
 				return;
 			}
-			include AIRWALLEX_PLUGIN_PATH . 'html/admin/add-another-account.php';
-			return;
 		}
 
-		$count = count( $repository->listAccounts( Util::getEnvironment() ) );
-		if ( $count > 1 ) {
-			include AIRWALLEX_PLUGIN_PATH . 'html/admin/connected-accounts-notice.php';
+		if ( Util::isNewClient() ) {
+			return;
 		}
+		include AIRWALLEX_PLUGIN_PATH . 'html/admin/add-another-account.php';
 	}
 
 	public function generate_alert_html($key, $data) {
@@ -337,14 +342,24 @@ class APISettings extends AbstractAirwallexSettings {
 	public function init_settings() {
 		parent::init_settings();
 
-		$env = Util::getEnvironment();
-		$envSuffix = Util::isSandboxEnvironment( $env ) ? '_demo' : '';
+		$env               = Util::getEnvironment();
+		$credentialGetters = array(
+			'client_id'      => Util::getClientId( $env ),
+			'api_key'        => Util::getApiKey( $env ),
+			'webhook_secret' => Util::getWebhookSecret( $env ),
+		);
 
-		foreach ($this->settings as $key => $value) {
-			if (in_array($key, ['client_id', 'api_key', 'webhook_secret'], true)) {
-				$this->settings[$key] = get_option('airwallex_' . $key . $envSuffix, get_option('airwallex_' . $key, $value));
+		foreach ( $this->settings as $key => $value ) {
+			if ( array_key_exists( $key, $credentialGetters ) ) {
+				$this->settings[ $key ] = $credentialGetters[ $key ];
 			} else {
-				$this->settings[$key] = get_option('airwallex_' . $key, $value);
+				$this->settings[ $key ] = get_option( 'airwallex_' . $key, $value );
+			}
+		}
+
+		foreach ( $credentialGetters as $key => $value ) {
+			if ( isset( $this->form_fields[ $key ] ) ) {
+				$this->settings[ $key ] = $value;
 			}
 		}
 
@@ -355,128 +370,307 @@ class APISettings extends AbstractAirwallexSettings {
 		}
 	}
 
-	public function process_admin_options() {
-		$env         = Util::getEnvironment();
+	public function process_admin_options(): bool {
+		self::$suppressWebhookNotice = false;
 		$wasNew      = Util::isFreshStore();
 		$repository  = new AccountRepository();
 		$hadRegistry = $repository->registryExists();
+		$data        = $this->get_post_data();
 
-		parent::process_admin_options();
+		$env = Util::getEnvironment();
+		if ( isset( $this->form_fields['enable_sandbox'] ) ) {
+			$enableSandbox = $this->get_field_value( 'enable_sandbox', $this->form_fields['enable_sandbox'], $data );
+			$env           = 'yes' === $enableSandbox ? Util::ENV_SANDBOX : Util::ENV_PROD;
+		}
+
+		$useApiKey       = ! isset( $this->form_fields['use_api_key_connection'] )
+			|| 'yes' === $this->get_field_value( 'use_api_key_connection', $this->form_fields['use_api_key_connection'], $data );
+		$explicitConnect = isset( $data['awx_connect_api_key'] ) && '1' === (string) $data['awx_connect_api_key'];
+		$editCredentials = ! $this->multipleAccountsConnected( $env )
+			&& isset( $this->form_fields['client_id'], $this->form_fields['api_key'] )
+			&& ( $explicitConnect || $useApiKey || ! Util::isConnectedViaConnectionFlow( $env ) );
+
+		if ( ! $editCredentials ) {
+			$saved = $this->saveNonCredentialSettings();
+			if ( $repository->registryExists() ) {
+				$repository->resolveUnseededLegacyAccount( $env );
+			}
+			ClientFactory::apply( $repository->getDefault( $env ), $env );
+			return $saved;
+		}
+
+		$existingClientId = Util::getClientId( $env );
+		$existingApiKey   = Util::getApiKey( $env );
+		$previousSecret   = Util::getWebhookSecret( $env );
+
+		$clientId  = trim( (string) $this->get_field_value( 'client_id', $this->form_fields['client_id'], $data ) );
+		$rawApiKey = (string) $this->get_field_value( 'api_key', $this->form_fields['api_key'], $data );
+		$apiKey    = self::isMaskedSecret( $rawApiKey ) ? $existingApiKey : trim( $rawApiKey );
+
+		$hasCredentials      = '' !== $clientId || '' !== $apiKey;
+		$credentialsChanged  = $existingClientId !== $clientId || $existingApiKey !== $apiKey;
+		$clearingCredentials = ! $hasCredentials && ( '' !== $existingClientId || '' !== $existingApiKey || '' !== $previousSecret );
+		$existingAccountId   = $hadRegistry ? $repository->getDefaultAccountId( $env ) : Util::getLegacyAccountId( $env );
+		$existingAccount     = new ConnectedAccount(
+			array(
+				'account_id'      => $existingAccountId,
+				'account_name'    => Util::getLegacyAccountName( $env ),
+				'client_id'       => $existingClientId,
+				'api_key'         => $existingApiKey,
+				'webhook_secret'  => $previousSecret,
+				'connection_type' => (string) get_option( Util::getConnectionTypeOptionKey( $env ), '' ),
+			)
+		);
+		$mustProvision       = $explicitConnect || $credentialsChanged || '' === trim( $previousSecret );
+		$needsWebhookResync  = WebhookProvisioningService::hasCachedWebhookFailure( $existingAccount, $env );
+
+		if ( $clearingCredentials ) {
+			return $this->handleDisconnectCredentials( $repository, $env, $hadRegistry, $existingAccount );
+		}
+
+		if ( $hasCredentials && ( $mustProvision || $needsWebhookResync ) ) {
+			$saved = $this->handleProvisionCredentials( $repository, $env, $wasNew, $hadRegistry, $existingAccount, $clientId, $apiKey, $previousSecret, $mustProvision );
+			if ( ! $saved ) {
+				self::$suppressWebhookNotice = true;
+			}
+			return $saved;
+		}
+
+		return $this->handleUnchangedCredentialsSave( $repository, $env, $clientId, $apiKey, $previousSecret );
+	}
+
+	private function handleDisconnectCredentials(
+		AccountRepository $repository,
+		string $env,
+		bool $hadRegistry,
+		ConnectedAccount $existingAccount
+	): bool {
+		$envSuffix = Util::isSandboxEnvironment( $env ) ? '_demo' : '';
+		if ( ! $this->persistWebhookSecretOption( $envSuffix, '' ) ) {
+			return false;
+		}
+
+		// Clear legacy options BEFORE clearSingleAccount() per AccountRepository contract so
+		// syncMissingEnvironments() cannot re-seed the disconnected account from leftover options.
+		$repository->mirrorDefaultToLegacyOptions( new ConnectedAccount( array( 'connection_type' => '' ) ), $env );
+		$this->setCredentialSettings( '', '', '' );
+
+		if ( $hadRegistry && ! $repository->clearSingleAccount( $env ) ) {
+			$repository->mirrorDefaultToLegacyOptions( $existingAccount, $env );
+			$this->setCredentialSettings( $existingAccount->getClientId(), $existingAccount->getApiKey(), $existingAccount->getWebhookSecret() );
+			LogService::getInstance()->log( 'Could not clear connected account credentials.', 'error' );
+			\WC_Admin_Settings::add_error( __( 'Could not disconnect the account. Please retry.', 'airwallex-online-payments-gateway' ) );
+			return false;
+		}
+
+		$this->saveNonCredentialSettings();
+
+		if ( '' !== $existingAccount->getAccountId() ) {
+			$remoteRemoved = ( new WebhookProvisioningService() )->remove( $existingAccount, $env );
+			if ( ! $remoteRemoved && method_exists( '\WC_Admin_Settings', 'add_message' ) ) {
+				\WC_Admin_Settings::add_message( WebhookProvisioningService::disconnectRemoteCleanupWarningMessage() );
+			}
+		}
+
+		WebhookProvisioningService::clearDisconnectedCaches( $existingAccount, $env, $existingAccount->getWebhookSecret() );
+		ClientFactory::apply( $repository->getDefault( $env ), $env );
+		return true;
+	}
+
+	private function handleProvisionCredentials(
+		AccountRepository $repository,
+		string $env,
+		bool $wasNew,
+		bool $hadRegistry,
+		ConnectedAccount $existingAccount,
+		string $clientId,
+		string $apiKey,
+		string $previousSecret,
+		bool $mustProvision = true
+	): bool {
+		$accountId = Util::resolveAccountId( $env, $clientId, $apiKey );
+		if ( '' === $accountId ) {
+			\WC_Admin_Settings::add_error( __( 'Settings were not saved. Could not authenticate. Check your Client ID and API key, then retry.', 'airwallex-online-payments-gateway' ) );
+			return false;
+		}
+
+		$existingAccountId = $existingAccount->getAccountId();
+		if ( '' === $existingAccountId && $existingAccount->hasCredentials() ) {
+			$existingAccountId = ( $existingAccount->getClientId() === $clientId && hash_equals( $existingAccount->getApiKey(), $apiKey ) )
+				? $accountId
+				: Util::resolveAccountId( $env, $existingAccount->getClientId(), $existingAccount->getApiKey() );
+		}
+		$sameAccount   = '' !== $existingAccountId && $existingAccountId === $accountId;
+		$targetAccount = new ConnectedAccount(
+			array(
+				'account_id'     => $accountId,
+				'client_id'      => $clientId,
+				'api_key'        => $apiKey,
+				'webhook_secret' => $sameAccount ? $previousSecret : '',
+			)
+		);
+		$provisioned   = false;
+		$secret        = $sameAccount ? $previousSecret : '';
+		if ( WebhookProvisioningService::shouldAutoProvision( $env ) ) {
+			try {
+				$secret      = ( new WebhookProvisioningService() )->provision( $targetAccount, $env );
+				$provisioned = true;
+			} catch ( \Exception $e ) {
+				if ( ! Util::isSandboxEnvironment( $env ) ) {
+					if ( ! $mustProvision ) {
+						return $this->handleUnchangedCredentialsSave( $repository, $env, $clientId, $apiKey, $previousSecret );
+					}
+					self::$suppressWebhookNotice = true;
+					\WC_Admin_Settings::add_error( $e->getMessage() );
+					return false;
+				}
+				self::$suppressWebhookNotice = true;
+				if ( method_exists( '\WC_Admin_Settings', 'add_message' ) ) {
+					\WC_Admin_Settings::add_message( WebhookProvisioningService::sandboxProvisionWarningMessage() );
+				}
+			}
+		}
 
 		$envSuffix = Util::isSandboxEnvironment( $env ) ? '_demo' : '';
-
-		foreach ($this->settings as $key => $value) {
-			if ( in_array( $key, array( 'api_key', 'webhook_secret' ), true ) && self::isMaskedSecret( $value ) ) {
-				$value = 'webhook_secret' === $key ? Util::getWebhookSecret( $env ) : Util::getApiKey( $env );
-				$value = is_string( $value ) ? $value : '';
-				$this->settings[ $key ] = $value;
+		if ( ! $this->persistWebhookSecretOption( $envSuffix, $secret ) ) {
+			return false;
+		}
+		if ( $wasNew || $hadRegistry ) {
+			if ( ! $this->syncProvisionedAccount( $repository, $env, $wasNew, $hadRegistry, $targetAccount, $secret )
+				|| ! $this->matchesProvisionedAccount( $repository->readRegistryDefaultAccount( $env ), $targetAccount, $secret ) ) {
+				update_option( 'airwallex_webhook_secret' . $envSuffix, $previousSecret, true );
+				LogService::getInstance()->log( 'Could not save API credentials.', 'error' );
+				\WC_Admin_Settings::add_error( __( 'Could not save API credentials. Please retry.', 'airwallex-online-payments-gateway' ) );
+				return false;
 			}
-			if (in_array($key, ['client_id', 'api_key', 'webhook_secret'], true)) {
-				update_option('airwallex_' . $key . $envSuffix, $value, 'yes');
-			} else {
-				update_option('airwallex_' . $key, $value, 'yes');
-			}
 		}
 
-		// First save on a store that has never connected either environment.
-		if ( $wasNew && ! $hadRegistry ) {
-			$this->seedRegistryFromSavedCredentials( $env );
+		$this->saveNonCredentialSettings();
+		$this->persistCredentialOptions( $envSuffix, $clientId, $apiKey, $secret );
+		update_option( 'airwallex_account_id' . $envSuffix, $accountId, true );
+		if ( ! $sameAccount && $existingAccount->hasCredentials() && ! $wasNew && ! $hadRegistry ) {
+			update_option( 'airwallex_account_name' . $envSuffix, '', true );
+		}
+		update_option( Util::getConnectionTypeOptionKey( $env ), ConnectedAccount::CONNECTION_TYPE_API_KEY, true );
+
+		if ( ! $sameAccount && '' !== $existingAccountId ) {
+			$replacedAccount = new ConnectedAccount( array_merge( $existingAccount->toArray(), array( 'account_id' => $existingAccountId ) ) );
+			WebhookProvisioningService::cleanupReplacedAccount( $repository, $replacedAccount, $env, true, $previousSecret );
 		}
 
-		// This form still edits the one connected account. Several accounts are
-		// edited on the Accounts tab, so leave the registry alone here.
-		if ( $hadRegistry && ! $this->multipleAccountsConnected() ) {
-			$this->syncDefaultAccountFromSettings( $env );
+		WebhookProvisioningService::recordProvisionOutcome( $targetAccount, $env, $previousSecret, $secret, $provisioned );
+
+		ClientFactory::apply( $repository->getDefault( $env ), $env );
+		return true;
+	}
+
+	private function handleUnchangedCredentialsSave(
+		AccountRepository $repository,
+		string $env,
+		string $clientId,
+		string $apiKey,
+		string $secret
+	): bool {
+		$envSuffix = Util::isSandboxEnvironment( $env ) ? '_demo' : '';
+		if ( ! $this->persistWebhookSecretOption( $envSuffix, $secret ) ) {
+			return false;
 		}
 
-		// The other environment may already have a registry while this
-		// environment has no accounts yet. Copy in the credentials just saved.
+		$saved = $this->saveNonCredentialSettings();
+		$this->persistCredentialOptions( $envSuffix, $clientId, $apiKey, $secret );
 		if ( $repository->registryExists() ) {
 			$repository->resolveUnseededLegacyAccount( $env );
 		}
+
+		ClientFactory::apply( $repository->getDefault( $env ), $env );
+		return $saved;
 	}
 
-	private function seedRegistryFromSavedCredentials( $env ) {
-		$clientId = Util::getLegacyClientId( $env );
-		$apiKey   = Util::getLegacyApiKey( $env );
-		if ( '' === $clientId || '' === $apiKey ) {
-			return;
+	private function persistWebhookSecretOption( string $envSuffix, string $secret ): bool {
+		// Verify the secret before saving credentials or switching environments.
+		if ( get_option( 'airwallex_webhook_secret' . $envSuffix, '' ) !== $secret ) {
+			update_option( 'airwallex_webhook_secret' . $envSuffix, $secret, true );
 		}
-		$accountId = AdminClient::getInstance()->getAuthenticatedAccountId( $env, $clientId, $apiKey );
-		if ( '' === $accountId ) {
-			return;
+		if ( get_option( 'airwallex_webhook_secret' . $envSuffix, '' ) !== $secret ) {
+			LogService::getInstance()->log( 'Could not save webhook secret.', 'error' );
+			\WC_Admin_Settings::add_error( __( 'Could not save webhook secret.', 'airwallex-online-payments-gateway' ) );
+			return false;
 		}
-		$suffix = Util::isSandboxEnvironment( $env ) ? '_demo' : '';
-		update_option( 'airwallex_account_id' . $suffix, $accountId, 'yes' );
-		( new AccountRepository() )->initializeFromFirstConnect(
-			new ConnectedAccount(
-				array(
-					'account_id'      => $accountId,
-					'account_name'    => Util::getLegacyAccountName( $env ),
-					'client_id'       => $clientId,
-					'api_key'         => $apiKey,
-					'webhook_secret'  => Util::getLegacyWebhookSecret( $env ),
-					'connection_type' => ConnectedAccount::CONNECTION_TYPE_API_KEY,
-				)
-			),
-			$env
-		);
+		return true;
 	}
 
-	private function syncDefaultAccountFromSettings( $env ) {
-		$repository = new AccountRepository();
-		$default    = $repository->getDefault( $env );
-		if ( ! $default instanceof ConnectedAccount || '' === $default->getAccountId() ) {
-			return;
+	private function saveNonCredentialSettings(): bool {
+		$savedFields = $this->form_fields;
+		unset( $this->form_fields['client_id'], $this->form_fields['api_key'] );
+		try {
+			$saved = (bool) parent::process_admin_options();
+		} finally {
+			$this->form_fields = $savedFields;
 		}
-		$clientId      = Util::getLegacyClientId( $env );
-		$apiKey        = Util::getLegacyApiKey( $env );
-		$webhookSecret = Util::getLegacyWebhookSecret( $env );
-		$accountId     = $default->getAccountId();
-		$sameAccount   = true;
-		$credentialsChanged = $default->getClientId() !== $clientId
-			|| $default->getApiKey() !== $apiKey
-			|| $default->getWebhookSecret() !== $webhookSecret;
-		if ( $credentialsChanged ) {
-			$resolved = AdminClient::getInstance()->getAuthenticatedAccountId( $env, $clientId, $apiKey );
-			if ( '' === $resolved ) {
-				LogService::getInstance()->error( 'Refusing to replace the default account: the new credentials did not return an account id.' );
-				$repository->mirrorDefaultToLegacyOptions( $default, $env );
-				return;
-			}
-			$sameAccount = $resolved === $accountId;
-			$accountId   = $resolved;
+
+		unset( $this->settings['client_id'], $this->settings['api_key'], $this->settings['webhook_secret'] );
+		foreach ( $this->settings as $key => $value ) {
+			update_option( 'airwallex_' . $key, $value, true );
 		}
-		$connectionType = $default->getConnectionType();
-		if ( $default->getClientId() !== $clientId || $default->getApiKey() !== $apiKey ) {
-			$connectionType = ConnectedAccount::CONNECTION_TYPE_API_KEY;
-		}
-		$repository->updateDefaultAccount(
-			new ConnectedAccount(
-				array(
-					'account_id'       => $accountId,
-					'account_name'     => $sameAccount ? $default->getAccountName() : '',
-					'client_id'        => $clientId,
-					'api_key'          => $apiKey,
-					'webhook_secret'   => $webhookSecret,
-					'connection_type'  => $connectionType,
-					'enabled'          => $default->isEnabled(),
-					'migrated_from_v1' => $sameAccount && $default->isMigratedFromV1(),
-				)
-			),
-			$env
+
+		return $saved;
+	}
+
+	private function setCredentialSettings( string $clientId, string $apiKey, string $secret ): void {
+		$this->settings['client_id']      = $clientId;
+		$this->settings['api_key']        = '' !== $apiKey ? self::SECRET_MASK : '';
+		$this->settings['webhook_secret'] = '' !== $secret ? self::SECRET_MASK : '';
+	}
+
+	private function persistCredentialOptions( string $envSuffix, string $clientId, string $apiKey, string $secret ): void {
+		update_option( 'airwallex_client_id' . $envSuffix, $clientId, true );
+		update_option( 'airwallex_api_key' . $envSuffix, $apiKey, true );
+		$this->setCredentialSettings( $clientId, $apiKey, $secret );
+	}
+
+	private function syncProvisionedAccount(
+		AccountRepository $repository,
+		string $env,
+		bool $wasNew,
+		bool $hadRegistry,
+		ConnectedAccount $targetAccount,
+		string $secret
+	): bool {
+		$default     = $hadRegistry ? $repository->readRegistryDefaultAccount( $env ) : null;
+		$sameAccount = $default instanceof ConnectedAccount && $targetAccount->getAccountId() === $default->getAccountId();
+		$account     = new ConnectedAccount(
+			array(
+				'account_id'       => $targetAccount->getAccountId(),
+				'account_name'     => $hadRegistry ? ( $sameAccount ? $default->getAccountName() : '' ) : Util::getLegacyAccountName( $env ),
+				'client_id'        => $targetAccount->getClientId(),
+				'api_key'          => $targetAccount->getApiKey(),
+				'webhook_secret'   => $secret,
+				'connection_type'  => ConnectedAccount::CONNECTION_TYPE_API_KEY,
+				'enabled'          => $default instanceof ConnectedAccount ? $default->isEnabled() : true,
+				'migrated_from_v1' => $sameAccount && $default->isMigratedFromV1(),
+			)
 		);
+		return $repository->syncConnectedDefault( $account, $env, $wasNew );
+	}
+
+	private function matchesProvisionedAccount( ?ConnectedAccount $storedAccount, ConnectedAccount $targetAccount, string $secret ): bool {
+		return $storedAccount instanceof ConnectedAccount
+			&& $storedAccount->getAccountId() === $targetAccount->getAccountId()
+			&& $storedAccount->getClientId() === $targetAccount->getClientId()
+			&& hash_equals( $targetAccount->getApiKey(), $storedAccount->getApiKey() )
+			&& hash_equals( $secret, $storedAccount->getWebhookSecret() )
+			&& $storedAccount->getConnectionType() === ConnectedAccount::CONNECTION_TYPE_API_KEY;
 	}
 
 	/**
 	 * @param mixed $value
 	 * @return bool
 	 */
-	public static function isMaskedSecret( $value ) {
+	public static function isMaskedSecret( $value ): bool {
 		return self::SECRET_MASK === $value;
 	}
 
-	public function enqueueAdminScripts() {
+	public function enqueueAdminScripts(): void {
 		if ( ! current_user_can( 'manage_woocommerce' ) ) {
 			return;
 		}
@@ -489,7 +683,7 @@ class APISettings extends AbstractAirwallexSettings {
 		$this->enqueueAdminSettingsScripts();
 
 		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only admin screen routing; value is compared against known section ids.
-		$section = isset( $_GET['section'] ) ? sanitize_text_field( wp_unslash( $_GET['section'] ) ) : '';
+		$section = isset( $_GET['section'] ) && is_string( $_GET['section'] ) ? sanitize_text_field( wp_unslash( $_GET['section'] ) ) : '';
 		if ( self::ID === $section ) {
 			$scriptData = $this->getSettingsScriptData( $this->maybeForcePaymentPageTemplate() );
 		} else {
@@ -503,7 +697,7 @@ class APISettings extends AbstractAirwallexSettings {
 
 		wp_add_inline_script(
 			'airwallex-admin-settings',
-			'var awxAdminSettings = ' . wp_json_encode( $scriptData ),
+			'var awxAdminSettings = ' . wp_json_encode( $scriptData, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT ),
 			'before'
 		);
 		wp_add_inline_script(
@@ -516,7 +710,7 @@ class APISettings extends AbstractAirwallexSettings {
 	/**
 	 * @return bool
 	 */
-	private function maybeForcePaymentPageTemplate() {
+	private function maybeForcePaymentPageTemplate(): bool {
 		$force = Util::isNewClient( Util::ENV_SANDBOX ) && Util::isNewClient( Util::ENV_PROD ) && ! get_option( 'airwallex_payment_page_template' );
 		if ( $force ) {
 			update_option( 'airwallex_payment_page_template', 'wordpress_page' );
@@ -528,7 +722,7 @@ class APISettings extends AbstractAirwallexSettings {
 	/**
 	 * @return array
 	 */
-	private function getPaymentMethodStatusScriptData() {
+	private function getPaymentMethodStatusScriptData(): array {
 		return array(
 			'nonce' => wp_create_nonce( 'wc-airwallex-admin-settings-is-payment-method-enabled' ),
 			'url'   => WC_AJAX::get_endpoint( 'airwallex_is_payment_method_enabled' ),
@@ -539,11 +733,10 @@ class APISettings extends AbstractAirwallexSettings {
 	 * @param string $env
 	 * @return array
 	 */
-	private function getCredentialFlags( $env ) {
+	private function getCredentialFlags( string $env ): array {
 		return array(
-			'client_id'            => (string) Util::getClientId( $env ),
-			'api_key_set'          => '' !== (string) Util::getApiKey( $env ),
-			'webhook_secret_set'   => '' !== (string) Util::getWebhookSecret( $env ),
+			'client_id'   => Util::getClientId( $env ),
+			'api_key_set' => '' !== Util::getApiKey( $env ),
 		);
 	}
 
@@ -551,9 +744,9 @@ class APISettings extends AbstractAirwallexSettings {
 	 * @param bool $isForceSetPaymentFormAsWPPage
 	 * @return array
 	 */
-	public function getSettingsScriptData( $isForceSetPaymentFormAsWPPage = false ) {
+	public function getSettingsScriptData( bool $isForceSetPaymentFormAsWPPage = false ): array {
 		return [
-			'pluginUrl' => esc_attr(AIRWALLEX_PLUGIN_URL),
+			'pluginUrl' => esc_attr( PluginHelper::getPluginUrl() ),
 			'paymentMethodStatus' => $this->getPaymentMethodStatusScriptData(),
 			'apiSettings' => [
 				'env' => Util::getEnvironment(),
@@ -595,7 +788,7 @@ class APISettings extends AbstractAirwallexSettings {
 				],
 				'i18n' => [
 					'connectionTest' => [
-						'requiredFields' => __('Please fill in all required fields: Client ID, API Key, and Webhook Secret.', 'airwallex-online-payments-gateway'),
+						'requiredFields' => __('Please fill in all required fields: Client ID and API Key.', 'airwallex-online-payments-gateway'),
 						'successMessage' => __('Connection successful! Saving settings and refreshing...', 'airwallex-online-payments-gateway'),
 						'failedMessage' => __('Connection failed. Please check your credentials.', 'airwallex-online-payments-gateway'),
 						'errorMessage' => __('Connection test failed. Please try again.', 'airwallex-online-payments-gateway'),
@@ -606,8 +799,8 @@ class APISettings extends AbstractAirwallexSettings {
 		];
 	}
 
-	private function isConnectionFailed() {
+	private function isConnectionFailed(): bool {
 		// phpcs:ignore WordPress.Security.NonceVerification.Recommended,WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Admin settings page indicator only; wc_clean() sanitizes the value but the sniff doesn't recognize it; value is compared against a known literal.
-		return isset($_GET['error']) && 'connection_failed' === wc_clean( wp_unslash( $_GET['error'] ) );
+		return isset($_GET['error']) && is_string($_GET['error']) && 'connection_failed' === wc_clean( wp_unslash( $_GET['error'] ) );
 	}
 }

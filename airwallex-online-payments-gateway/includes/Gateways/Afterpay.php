@@ -2,6 +2,8 @@
 
 namespace Airwallex\Gateways;
 
+use Airwallex\Account\ClientFactory;
+use Airwallex\Account\ConnectedAccount;
 use Airwallex\PayappsPlugin\CommonLibrary\Configuration\PaymentMethodType\Afterpay as AfterpayConfiguration;
 use Airwallex\PayappsPlugin\CommonLibrary\Gateway\PluginService\Account as MerchantAccount;
 use Airwallex\Services\CacheService;
@@ -31,8 +33,8 @@ class Afterpay extends AirwallexGatewayLocalPaymentMethod {
         parent::__construct();
     }
 
-    public function get_form_fields() {
-		return apply_filters( // phpcs:ignore
+    public function get_form_fields(): array {
+		return (array) apply_filters( // phpcs:ignore
 			'wc_airwallex_settings', // phpcs:ignore
 			[
 				'enabled'     => array(
@@ -60,26 +62,27 @@ class Afterpay extends AirwallexGatewayLocalPaymentMethod {
 		);
 	}
 
-    public function getOwningEntity() {
-        $cacheName = 'awxOwningEntity';
-        $entity = CacheService::getInstance()->get($cacheName);
+    public function getOwningEntity(): string {
+        $cacheName    = 'awxOwningEntity';
+        $current      = ClientFactory::current();
+        $cacheService = $current instanceof ConnectedAccount
+            ? ClientFactory::cacheServiceFor( $current )
+            : CacheService::getInstance();
+        $entity       = $cacheService->get($cacheName);
         if (is_null($entity)) {
             try {
                 $account = (new MerchantAccount())->send();
                 $entity = $account->getOwningEntity();
-            } catch ( Error $e) {
-                $entity = "";
-                $this->logService->error( 'Get owning entity failed: ', $e->getMessage() );
-            } catch ( Exception $e) {
-                $entity = "";
-                $this->logService->error( 'Get owning entity failed: ', $e->getMessage() );
+            } catch ( Error | Exception $e ) {
+                $entity = '';
+                $this->logService->error( 'Failed to retrieve merchant owning entity.', LogService::exceptionMetadata( $e ), $this->paymentMethodName );
             }
-            CacheService::getInstance()->set( $cacheName, $entity, empty($entity) ? MINUTE_IN_SECONDS : 24 * HOUR_IN_SECONDS );
+            $cacheService->set( $cacheName, $entity, empty($entity) ? MINUTE_IN_SECONDS : 24 * HOUR_IN_SECONDS );
         }
-        return $entity;
+        return (string) $entity;
     }
 
-    public function getLPMMethodScriptData($data) {
+    public function getLPMMethodScriptData($data): array {
         $data[$this->id] = [
             'supportedCountryCurrency' => AfterpayConfiguration::SUPPORTED_COUNTRY_TO_CURRENCY,
             'supportedEntityCurrencies' => AfterpayConfiguration::SUPPORTED_ENTITY_TO_CURRENCIES,
@@ -139,7 +142,11 @@ class Afterpay extends AirwallexGatewayLocalPaymentMethod {
     }
 
 
-    public function process_payment( $order_id ) {
+    public function process_payment( $order_id ): array {
+        $order = wc_get_order( $order_id );
+        if ( $order ) {
+            ClientFactory::forCheckout( $order );
+        }
         $owningEntity = $this->getOwningEntity();
         if ( empty( $owningEntity ) || empty( AfterpayConfiguration::SUPPORTED_ENTITY_TO_CURRENCIES[$owningEntity])) {
             throw new Exception( esc_html__('Invalid merchant entity.', 'airwallex-online-payments-gateway') );

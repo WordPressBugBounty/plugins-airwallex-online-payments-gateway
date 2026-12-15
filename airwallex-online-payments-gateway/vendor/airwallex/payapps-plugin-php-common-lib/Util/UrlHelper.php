@@ -67,4 +67,49 @@ class UrlHelper
 
         return rawurlencode($id);
     }
+
+    public static function isPublicIp(string $ip): bool
+    {
+        $packed = filter_var($ip, FILTER_VALIDATE_IP) !== false ? inet_pton($ip) : false;
+        if ($packed === false) {
+            return false;
+        }
+        if (strlen($packed) === 16 && substr($packed, 0, 12) === str_repeat("\0", 10) . "\xff\xff") {
+            $packed = substr($packed, 12);
+        }
+        $canonical = inet_ntop($packed);
+        return $canonical !== false
+            && filter_var($canonical, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) !== false;
+    }
+
+    public static function isPublicHostname(string $host): bool
+    {
+        $bare = rtrim(strtolower($host), '.');
+        if ($bare === '' || $host[0] === '.' || strlen($bare) > 253 || strpos($bare, '..') !== false || strpos($bare, '.') === false) {
+            return false;
+        }
+        $labels = explode('.', $bare);
+        foreach ($labels as $label) {
+            if (!preg_match('/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/D', $label)) {
+                return false;
+            }
+        }
+        $tld = $labels[count($labels) - 1];
+        return preg_match('/^(?:[a-z]{2,63}|xn--[a-z0-9]{2,59})$/D', $tld) === 1
+            && !in_array($tld, ['localhost', 'local', 'internal'], true);
+    }
+
+    public static function sanitizeHost($host, int $maxLength = 255): string
+    {
+        if (!is_string($host) || $maxLength <= 0) {
+            return '';
+        }
+        $host = strtolower(trim($host));
+        if ($host === '' || strlen($host) > $maxLength
+            || !preg_match('/^(?:\[[0-9a-f:.]+\]|[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.?)(?::[1-9][0-9]{0,4})?$/D', $host)
+        ) {
+            return '';
+        }
+        return (string) preg_replace('/\.(?=:|$)/', '', $host);
+    }
 }

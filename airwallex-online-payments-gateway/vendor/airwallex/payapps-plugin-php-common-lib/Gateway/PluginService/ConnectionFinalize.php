@@ -114,6 +114,11 @@ class ConnectionFinalize extends AbstractApi
         return $this->accessToken ?? '';
     }
 
+    public function send()
+    {
+        return $this->doSend();
+    }
+
     /**
      * @param $response
      *

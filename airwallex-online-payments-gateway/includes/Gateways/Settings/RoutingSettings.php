@@ -29,11 +29,13 @@ class RoutingSettings extends AbstractAirwallexSettings {
 
 	public function hooks() {
 		parent::hooks();
-		if ( ( new AccountRepository() )->registryExists() ) {
-			add_filter( 'wc_airwallex_settings_nav_tabs', array( $this, 'adminNavTab' ), 17 );
-		}
+		add_filter( 'wc_airwallex_settings_nav_tabs', array( $this, 'adminNavTab' ), 17 );
 		add_action( 'woocommerce_airwallex_settings_checkout_' . $this->id, array( $this, 'admin_options' ) );
 		add_action( 'admin_post_' . self::ACTION, array( $this, 'handleSave' ) );
+	}
+
+	public function adminNavTab( $tabs ) {
+		return AccountsSettings::shouldDisplayMultiAccountTab( self::ID ) ? parent::adminNavTab( $tabs ) : $tabs;
 	}
 
 	public function outputOptions() {
@@ -55,7 +57,7 @@ class RoutingSettings extends AbstractAirwallexSettings {
 
 		$enabled = ! empty( $_POST['routing_enabled'] );
 
-		$basis = isset( $_POST['routing_basis'] ) ? sanitize_text_field( wp_unslash( $_POST['routing_basis'] ) ) : RoutingRules::BASIS_SHIPPING_COUNTRY;
+		$basis = isset( $_POST['routing_basis'] ) && is_string( $_POST['routing_basis'] ) ? sanitize_text_field( wp_unslash( $_POST['routing_basis'] ) ) : RoutingRules::BASIS_SHIPPING_COUNTRY;
 		if ( ! in_array( $basis, RoutingRules::validBases(), true ) ) {
 			$basis = RoutingRules::BASIS_SHIPPING_COUNTRY;
 		}

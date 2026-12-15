@@ -6,6 +6,8 @@ import { RedirectUrl } from "./redirectUrl";
 import { logBrowserConfirm, logFailure, trackRendered } from "./checkout-funnel";
 
 interface RedirectDataResponse {
+    success?: boolean;
+    message?: string;
     data?: {
         elementType: string;
         elementOptions: Record<string, unknown>;
@@ -22,7 +24,9 @@ jQuery(function ($) {
         (el as HTMLElement).style.visibility = 'hidden';
     });
 
-    const isAPMPage = location.href.includes('airwallex_payment_method_all') || location.href.includes('airwallex_main');
+    const isAPMPage = !!document.getElementById('airwallex-drop-in') || location.href.includes('airwallex_payment_method_all') || location.href.includes('airwallex_main');
+    const isWechatPage = !!document.getElementById('airwallex-wechat') || location.href.includes('airwallex_payment_method_wechat') || location.href.includes('airwallex_wechat');
+    const isCardPage = !!document.getElementById('airwallex-full-featured-card') || location.href.includes('airwallex_payment_method_card') || location.href.includes('airwallex_card');
 
     const createElement = async () => {
         let getRedirectDataUrl = '';
@@ -30,10 +34,10 @@ jQuery(function ($) {
         if (isAPMPage) {
             getRedirectDataUrl = awxCommonData.getApmRedirectData.url;
             security = awxCommonData.getApmRedirectData.nonce;
-        } else if (location.href.includes('airwallex_payment_method_wechat') || location.href.includes('airwallex_wechat')) {
+        } else if (isWechatPage) {
             getRedirectDataUrl = awxCommonData.getWechatRedirectData.url;
             security = awxCommonData.getWechatRedirectData.nonce;
-        } else if (location.href.includes('airwallex_payment_method_card') || location.href.includes('airwallex_card')) {
+        } else if (isCardPage) {
             getRedirectDataUrl = awxCommonData.getCardRedirectData.url;
             security = awxCommonData.getCardRedirectData.nonce;
         }
@@ -41,13 +45,32 @@ jQuery(function ($) {
         const redirectUrl = RedirectUrl.from(window.location.search);
         const orderKey = redirectUrl.orderKey();
 
-        const redirectData: RedirectDataResponse = await $.ajax({
-            url: getRedirectDataUrl + '&security=' + security + '&order_id=' + redirectUrl.orderId() + '&order_ref=' + encodeURIComponent(orderKey),
-            method: 'GET',
-            dataType: 'json',
-        });
+        const showRedirectLoadError = (message?: string) => {
+            const errorEl = document.getElementById('airwallex-error-message');
+            if (!errorEl) return;
+            if (message) {
+                errorEl.textContent = message;
+            }
+            errorEl.style.display = 'block';
+        };
 
-        if (!redirectData?.data) return;
+        let redirectData: RedirectDataResponse | undefined;
+        try {
+            redirectData = await $.ajax({
+                url: getRedirectDataUrl + '&security=' + security + '&order_id=' + encodeURIComponent(redirectUrl.orderId()) + '&order_ref=' + encodeURIComponent(orderKey),
+                method: 'GET',
+                dataType: 'json',
+            });
+        } catch (err) {
+            const xhr = err as { responseJSON?: { message?: string } };
+            showRedirectLoadError(xhr?.responseJSON?.message);
+            return;
+        }
+
+        if (redirectData?.success === false || !redirectData?.data) {
+            showRedirectLoadError(redirectData?.message);
+            return;
+        }
         const {
             elementType,
             elementOptions,
@@ -58,7 +81,7 @@ jQuery(function ($) {
         } = redirectData.data;
 
         let { confirmationUrl } = awxCommonData;
-        const paymentMethod = location.href.includes('wechat') ? 'wechatpay' : (location.href.includes('card') ? 'card' : 'apm');
+        const paymentMethod = isWechatPage ? 'wechatpay' : (isCardPage ? 'card' : 'apm');
         const element = Airwallex!.createElement(elementType as Parameters<NonNullable<typeof Airwallex>['createElement']>[0], elementOptions);
         if (!element) return;
         let mountedContainer = document.getElementById(containerId);
@@ -123,8 +146,7 @@ jQuery(function ($) {
     };
 
     if (awxCommonData) {
-        const { env } = awxCommonData;
-        const locale = getLocaleFromBrowserLanguage();
-        initAirwallex(env, locale, createElement);
+        const { env, locale } = awxCommonData;
+        initAirwallex(env, locale || getLocaleFromBrowserLanguage(), createElement);
     }
 });

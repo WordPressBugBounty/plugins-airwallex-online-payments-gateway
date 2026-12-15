@@ -5,31 +5,34 @@ namespace Airwallex\Services;
 defined( 'ABSPATH' ) || exit();
 
 class ServiceFactory {
-    private static $cacheService;
-    private static $logService;
-    private static $orderService;
-    private static $webHookService;
+    private static ?CacheService $cacheService = null;
+    private static ?LogService $logService = null;
+    private static ?OrderService $orderService = null;
+    private static ?WebhookService $webHookService = null;
 
     /**
      * @param string $salt
      * @return CacheService
      */
-    public static function createCacheService($salt = '') {
+    public static function createCacheService( string $salt = '' ): CacheService {
+        if ( self::$cacheService ) {
+            return self::$cacheService;
+        }
         return CacheService::getInstance();
     }
 
     /**
      * @param CacheService $cacheService
      */
-    public static function setCacheService($cacheService) {
+    public static function setCacheService( CacheService $cacheService ): void {
         self::$cacheService = $cacheService;
     }
 
     /**
      * @return LogService
      */
-    public static function createLogService() {
-        if (self::$logService) {
+    public static function createLogService(): LogService {
+        if ( self::$logService ) {
             return self::$logService;
         }
         self::$logService = new LogService();
@@ -39,15 +42,15 @@ class ServiceFactory {
     /**
      * @param LogService $logService
      */
-    public static function setLogService($logService) {
+    public static function setLogService( LogService $logService ): void {
         self::$logService = $logService;
     }
 
     /**
      * @return OrderService
      */
-    public static function createOrderService() {
-        if (self::$orderService) {
+    public static function createOrderService(): OrderService {
+        if ( self::$orderService ) {
             return self::$orderService;
         }
         self::$orderService = new OrderService();
@@ -57,25 +60,25 @@ class ServiceFactory {
     /**
      * @param OrderService $orderService
      */
-    public static function setOrderService($orderService) {
+    public static function setOrderService( OrderService $orderService ): void {
         self::$orderService = $orderService;
     }
 
     /**
-     * @return WebHookService
+     * @return WebhookService
      */
-    public static function createWebHookService() {
-        if (self::$webHookService) {
+    public static function createWebHookService(): WebhookService {
+        if ( self::$webHookService ) {
             return self::$webHookService;
         }
-        self::$webHookService = new WebHookService();
+        self::$webHookService = new WebhookService();
         return self::$webHookService;
     }
 
     /**
-     * @param WebHookService $webHookService
+     * @param WebhookService $webHookService
      */
-    public static function setWebHookService($webHookService) {
+    public static function setWebHookService( WebhookService $webHookService ): void {
         self::$webHookService = $webHookService;
     }
 }

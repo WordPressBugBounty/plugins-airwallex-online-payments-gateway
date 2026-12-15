@@ -279,11 +279,11 @@ jQuery(function ($) {
 
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         window.addEventListener('onError', (event: any) => {
-            if (!event.detail) {
+            if (!event.detail || ['googlePayButton', 'applePayButton'].includes(event.detail.type)) {
                 return;
             }
             const { error } = event.detail;
-            AirwallexClient.displayCheckoutError(awxCheckoutForm, String(errorMessage).replace('%s', error.message || ''));
+            AirwallexClient.displayCheckoutError(awxCheckoutForm, String(errorMessage).replace('%s', error?.message || ''));
         });
 
         showTokens();
@@ -373,6 +373,20 @@ jQuery(function ($) {
         return false;
     });
 
+    const consentErrorFallback = awxEmbeddedCardData.consentErrorMessage || 'Unable to initialize payment method. Please try again.';
+
+    const extractConsentErrorMessage = (err: unknown): string => {
+        const e = err as {
+            code?: string;
+            message?: string;
+            responseJSON?: { message?: string; error?: { message?: string } };
+        };
+        if (e?.code === 'resource_already_exists' && awxEmbeddedCardData.resourceAlreadyExistsMessage) {
+            return awxEmbeddedCardData.resourceAlreadyExistsMessage;
+        }
+        return e?.message || e?.responseJSON?.error?.message || e?.responseJSON?.message || consentErrorFallback;
+    };
+
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const createConsent = async (next_triggered_by: string): Promise<any> => {
         const response = await $.ajax({
@@ -383,6 +397,9 @@ jQuery(function ($) {
                 order_id: awxEmbeddedCardData.changePaymentMethodOrderId || '',
             },
         });
+        if (response?.success === false || !response?.customer_id || !response?.client_secret) {
+            throw new Error(response?.error?.message || consentErrorFallback);
+        }
         return await Airwallex!.createPaymentConsent({
             customer_id: response.customer_id,
             client_secret: response.client_secret,
@@ -412,13 +429,7 @@ jQuery(function ($) {
             try {
                 await createConsent('customer');
             } catch (err) {
-                // eslint-disable-next-line @typescript-eslint/no-explicit-any
-                const e = err as any;
-                let msg = e?.message;
-                if (e?.code === 'resource_already_exists') {
-                    msg = awxEmbeddedCardData.resourceAlreadyExistsMessage;
-                }
-                $(".awx-alert .body").text(msg || '');
+                $(".awx-alert .body").text(extractConsentErrorMessage(err));
                 alert.removeClass('awx-hidden').show();
                 $("#payment").unblock();
                 return;
@@ -453,9 +464,7 @@ jQuery(function ($) {
                     });
                     $form.trigger('submit');
                 } catch (err) {
-                    const e = err as { message?: string };
-                    const msg = e?.message;
-                    $(".awx-alert .body").text(msg || '');
+                    $(".awx-alert .body").text(extractConsentErrorMessage(err));
                     alert.removeClass('awx-hidden').show();
                     $('#place_order').prop('disabled', false);
                     return;
@@ -506,11 +515,7 @@ jQuery(function ($) {
         }
 
         if ( result.redirect ) {
-            if ( -1 === result.redirect.indexOf( 'https://' ) || -1 === result.redirect.indexOf( 'http://' ) ) {
-                window.location.href = result.redirect;
-            } else {
-                window.location.href = decodeURI( result.redirect );
-            }
+            window.location.href = result.redirect;
             return;
         }
 
@@ -741,17 +746,23 @@ jQuery(function ($) {
 
         if (loadedTokenSignal !== savedCardRequest.tokenSignal) {
             airwallexCheckoutBlock('#payment');
-            const savedTokensResponse = await $.ajax({
-                type: 'GET',
-                url: awxEmbeddedCardData.getTokensAjaxUrl,
-                data: {
-                    security: awxEmbeddedCardData.getTokensNonce,
-                    billing_country: savedCardRequest.billingCountry,
-                    shipping_country: savedCardRequest.shippingCountry,
-                    currency: savedCardRequest.currency,
-                },
-            });
-            $("#payment").unblock();
+            let savedTokensResponse: { success?: boolean; tokens?: Record<string, AirwallexCardToken> } | undefined;
+            try {
+                savedTokensResponse = await $.ajax({
+                    type: 'GET',
+                    url: awxEmbeddedCardData.getTokensAjaxUrl,
+                    data: {
+                        security: awxEmbeddedCardData.getTokensNonce,
+                        billing_country: savedCardRequest.billingCountry,
+                        shipping_country: savedCardRequest.shippingCountry,
+                        currency: savedCardRequest.currency,
+                    },
+                });
+            } catch {
+                savedTokensResponse = { success: false };
+            } finally {
+                $("#payment").unblock();
+            }
             if (checkoutTokenSignal().tokenSignal !== savedCardRequest.tokenSignal) {
                 return;
             }

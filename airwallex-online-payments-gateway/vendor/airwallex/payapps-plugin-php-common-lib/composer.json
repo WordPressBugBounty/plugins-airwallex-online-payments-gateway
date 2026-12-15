@@ -1,6 +1,6 @@
 {
     "name": "airwallex/payapps-plugin-php-common-lib",
-    "version": "1.39.0",
+    "version": "1.50.0",
     "type": "library",
     "minimum-stability": "stable",
     "autoload": {
@@ -18,8 +18,7 @@
     },
     "require-dev": {
         "guzzlehttp/guzzle": "^6.5",
-        "phpunit/phpunit": "^6.5",
-        "vlucas/phpdotenv": "^4.3"
+        "phpunit/phpunit": "^6.5"
     },
     "config": {
         "platform": {

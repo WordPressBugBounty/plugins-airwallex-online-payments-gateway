@@ -40,7 +40,7 @@ class GatewaySettingsController {
 		}
 
 		// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- wc_clean() recursively sanitizes the value, but the sniff doesn't recognize it.
-		$paymentMethodType = isset($_POST['payment_method_type']) ? wc_clean(wp_unslash($_POST['payment_method_type'])) : '';
+		$paymentMethodType = isset($_POST['payment_method_type']) && is_string($_POST['payment_method_type']) ? wc_clean(wp_unslash($_POST['payment_method_type'])) : '';
 		$domain            = wp_parse_url( Util::getOriginFromUrl( home_url() ), PHP_URL_HOST );
 
 		if ( ! is_string( $domain ) || '' === $domain ) {
@@ -62,7 +62,7 @@ class GatewaySettingsController {
 				throw new Exception("Payment method type {$paymentMethodType} is not activated.");
 			}
 		} catch (Exception $e) {
-			LogService::getInstance()->error(__METHOD__ . " Failed to activate payment method {$paymentMethodType}.", $e->getMessage());
+			LogService::getInstance()->error( 'Failed to activate payment method.', LogService::exceptionMetadata( $e ), $paymentMethodType );
 			$result['success'] = false;
 			$result['error'] = [
 				'code' => self::PAYMENT_METHOD_NOT_ACTIVATED,
@@ -82,7 +82,7 @@ class GatewaySettingsController {
 			LogService::getInstance()->debug(__METHOD__ . " - Register domain for {$domain}.");
 
 			$registeredDomains = (new GetApplePayRegisteredDomains())->send();
-			if (in_array($domain, $registeredDomains->getItems())) {
+			if (in_array($domain, (array) $registeredDomains->getItems(), true)) {
 				LogService::getInstance()->debug(__METHOD__ . " - Domain {$domain} already registered.");
 				return ['success' => true];
 			}
@@ -91,14 +91,14 @@ class GatewaySettingsController {
 			if ($result['success']) {
 				LogService::getInstance()->debug(__METHOD__ . " - Register domain with Airwallex for {$domain}.");
 				$domains = (new RegisterNewDomainForApplePay())->setItems([$domain])->send();
-				if (empty($domains) || !in_array($domain, $domains->getItems())) {
+				if (empty($domains) || !in_array($domain, (array) $domains->getItems(), true)) {
 					throw new Exception(__('Failed to register the domain with Airwallex.', 'airwallex-online-payments-gateway'));
 				}
 			}
 
 			return $result;
 		} catch (Exception $e) {
-			LogService::getInstance()->error(__METHOD__ . ' - Failed to register domain .', $e->getMessage());
+			LogService::getInstance()->error( 'Failed to register Apple Pay domain.', LogService::exceptionMetadata( $e ), 'applepay' );
 			return [
 				'success' => false,
 				'error' => [
@@ -146,7 +146,7 @@ class GatewaySettingsController {
 				}
 			}
 		} catch (Exception $e) {
-			LogService::getInstance()->error(__METHOD__ . ' - Failed to add domain registration file to server root.', $e->getMessage());
+			LogService::getInstance()->error( 'Failed to add Apple Pay domain registration file.', LogService::exceptionMetadata( $e ), 'applepay' );
 			$success = false;
 		}
 

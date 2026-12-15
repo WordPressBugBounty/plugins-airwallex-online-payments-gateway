@@ -5,11 +5,11 @@ use Airwallex\PayappsPlugin\CommonLibrary\Gateway\AWXClientAPI\PaymentIntent\Con
 
 class UpsellConfirmPaymentIntent extends Confirm
 {
-    private $requestId;
+    private string $requestId;
 
     public function __construct($requestId)
     {
-        $this->requestId = $requestId;
+        $this->requestId = (string) $requestId;
     }
 
     protected function generateRequestId(): string

@@ -5,6 +5,7 @@ namespace Airwallex\Gateways;
 use Airwallex\Services\Util;
 use Exception;
 use Airwallex\PayappsPlugin\CommonLibrary\Configuration\PaymentMethodType\Klarna as KlarnaConfiguration;
+use Airwallex\PayappsPlugin\CommonLibrary\Gateway\PluginService\Log as RemoteLog;
 use Airwallex\Services\LogService;
 
 defined( 'ABSPATH' ) || exit();
@@ -28,8 +29,8 @@ class Klarna extends AirwallexGatewayLocalPaymentMethod {
         parent::__construct();
     }
 
-    public function get_form_fields() {
-		return apply_filters( // phpcs:ignore
+    public function get_form_fields(): array {
+		return (array) apply_filters( // phpcs:ignore
 			'wc_airwallex_settings', // phpcs:ignore
 			[
 				'enabled'     => array(
@@ -57,7 +58,7 @@ class Klarna extends AirwallexGatewayLocalPaymentMethod {
 		);
 	}
 
-    public function getLPMMethodScriptData($data) {
+    public function getLPMMethodScriptData($data): array {
         $data[$this->id] = [
             'supportedCountryCurrency' => KlarnaConfiguration::SUPPORTED_COUNTRY_TO_CURRENCY,
         ];
@@ -67,7 +68,7 @@ class Klarna extends AirwallexGatewayLocalPaymentMethod {
         return $data;
     }
 
-    public function getPaymentMethod($order, $paymentIntentId) {
+    public function getPaymentMethod($order, $paymentIntentId): array {
         $billing = $this->getBillingDetail($order);
         $countryCode = isset($billing['address']['country_code']) ? $billing['address']['country_code'] : '';
 
@@ -86,7 +87,7 @@ class Klarna extends AirwallexGatewayLocalPaymentMethod {
         ];
     }
 
-    public function getPaymentMethodOptions() {
+    public function getPaymentMethodOptions(): array {
         return [
             'klarna' => [
                 'auto_capture' => true,
@@ -94,18 +95,18 @@ class Klarna extends AirwallexGatewayLocalPaymentMethod {
         ];
     }
 
-    public function getLanguage($countryCode) {
+    public function getLanguage($countryCode): string {
         // phpcs:ignore WordPress.Security.NonceVerification.Missing,WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Called from WooCommerce process_payment() which is gated by WC's checkout nonce; sanitized via wc_clean()+wp_unslash().
-        $language = isset($_POST['airwallex_browser_language']) ? wc_clean(wp_unslash($_POST['airwallex_browser_language'])) : '';
-        $countryCode = strtoupper($countryCode);
+        $language = isset($_POST['airwallex_browser_language']) && is_string($_POST['airwallex_browser_language']) ? wc_clean(wp_unslash($_POST['airwallex_browser_language'])) : '';
+        $countryCode = strtoupper((string) $countryCode);
         if (isset(KlarnaConfiguration::COUNTRY_LANGUAGE[$countryCode]) && in_array($language, KlarnaConfiguration::COUNTRY_LANGUAGE[$countryCode], true)) {
-            return $language;
+            return (string) $language;
         }
 
         return 'en';
     }
 
-    public function getPaymentMethodDocURL() {
+    public function getPaymentMethodDocURL(): string {
         return 'https://help.airwallex.com/hc/en-gb/articles/9514119772047-What-countries-can-I-use-Klarna-in';
     }
 
@@ -131,14 +132,22 @@ class Klarna extends AirwallexGatewayLocalPaymentMethod {
         include AIRWALLEX_PLUGIN_PATH . 'templates/airwallex-alert-box.php';
     }
 
-    public function process_payment( $order_id ) {
+    public function process_payment( $order_id ): array {
         $order = wc_get_order( $order_id );
         if ( empty( $order ) ) {
-            LogService::getInstance()->error(__METHOD__ . ' can not find order', [ 'orderId' => $order_id ] );
+            LogService::getInstance()->error(
+                'Order not found during Klarna checkout.',
+                array(
+                    'order_id'   => $order_id,
+                    'error_code' => RemoteLog::ERROR_CODE_ORDER_NOT_FOUND,
+                ),
+                'klarna',
+                RemoteLog::ON_PAYMENT_CREATION_ERROR
+            );
             /* translators: %s: order ID that could not be found. */
             throw new Exception( esc_html( sprintf( __( 'Order not found: %s', 'airwallex-online-payments-gateway' ), $order_id ) ) );
         }
-        if ( empty(KlarnaConfiguration::SUPPORTED_COUNTRY_TO_CURRENCY[$order->get_billing_country()]) ) {
+        if ( empty(KlarnaConfiguration::SUPPORTED_COUNTRY_TO_CURRENCY[(string) $order->get_billing_country()]) ) {
             throw new Exception( esc_html__('Klarna is not available in your billing country. Please use a different payment method.', 'airwallex-online-payments-gateway') );
         }
         return parent::process_payment( $order_id );

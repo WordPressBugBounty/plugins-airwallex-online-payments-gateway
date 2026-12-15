@@ -10,6 +10,7 @@ import {
 	getEstimatedCartDetails,
 } from './api';
 import { logBrowserConfirm, logFailure, track, trackRendered, EVENTS } from '../checkout-funnel';
+import { isGooglePayReady } from './google-pay-availability';
 import {
 	applePayRequiredBillingContactFields,
 	applePayRequiredShippingContactFields,
@@ -18,13 +19,6 @@ import {
 	getGoogleFormattedShippingOptions,
 	getSupportedNetworksForApplePay,
 	getSupportedNetworksForGooglePay,
-} from './utils';
-
-// `displayLoginConfirmation`, `maskPageWhileLoading`, and
-// `removePageMask` are imported below in the body where they're actually
-// used; keeping them out of the named-import group here mirrors the
-// original file's import ordering.
-import {
 	maskPageWhileLoading,
 	removePageMask,
 } from './utils';
@@ -58,6 +52,7 @@ interface OrderResponse {
 	message?: string;
 	order_id?: string | number;
 		payload?: {
+		orderId?: string | number;
 		createConsent?: boolean;
 		clientSecret?: string;
 		confirmationUrl?: string;
@@ -114,27 +109,41 @@ jQuery(function ($) {
 	type ApplePayElement = Payment.ApplePayButtonElementType & {
 		fail(error?: unknown): void;
 	};
-	let googlepay: Payment.GooglePayButtonElementType | undefined;
-	let applePay: ApplePayElement | undefined;
+	type ClassicWallet = Payment.GooglePayButtonElementType | ApplePayElement;
+	const wallets: Partial<Record<ExpressCheckoutWallet, { el: ClassicWallet; ready: boolean }>> = {};
+	const unsupportedWallets = new Set<ExpressCheckoutWallet>();
 	let isExpressCheckoutRendering = false;
+	let pendingRenderForce: boolean | null = null;
 	let lastRenderedTotalKey = '';
+	let lastRenderedStructureKey = '';
 
-	const getCartTotalKey = function (cartDetails: CartDetailsResponse): string {
+	const getCartTotalKey = (cartDetails: CartDetailsResponse): string => {
 		const raw = cartDetails?.orderInfo?.total?.amount;
 		const amount = Number.isFinite(Number(raw)) ? String(Number(raw)) : '';
-		const currency = cartDetails?.currencyCode || '';
-		return `${amount}::${currency}`;
+		const items = JSON.stringify(cartDetails?.orderInfo?.displayItems ?? []);
+		return `${amount}::${cartDetails?.currencyCode || ''}::${cartDetails?.countryCode || ''}::${items}`;
 	};
+
+	const getCartStructureKey = (cartDetails: CartDetailsResponse): string => (
+		`${cartDetails?.currencyCode || ''}::${Boolean(cartDetails?.requiresShipping)}`
+	);
 
 	const renderExpressCheckoutByEvent = function (force = false): void {
 		if (isExpressCheckoutRendering) {
+			pendingRenderForce = (pendingRenderForce ?? false) || force;
 			return;
 		}
 		isExpressCheckoutRendering = true;
-		setTimeout(function () {
-			isExpressCheckoutRendering = false;
-		}, 1000)
-		airwallexExpressCheckout.init(force);
+		void airwallexExpressCheckout.init(force)
+			.catch(() => console.warn('Failed to initialize express checkout'))
+			.finally(() => {
+				isExpressCheckoutRendering = false;
+				if (pendingRenderForce !== null) {
+					const nextForce = pendingRenderForce;
+					pendingRenderForce = null;
+					renderExpressCheckoutByEvent(nextForce);
+				}
+			});
 	};
 
 	const showExpressCheckoutError = (rawMsg: string | undefined | null): void => {
@@ -162,6 +171,95 @@ jQuery(function ($) {
 		$target.text(raw).show();
 	};
 
+	const ensureProductInCart = async (): Promise<CartDetailsResponse> => (
+		awxCommonData.getExpressCheckoutData.isProductPage && awxExpressCheckoutSettings.isShowButtonOnProductPage
+			? await addToCart() as CartDetailsResponse
+			: { success: true }
+	);
+
+	const syncWrapperVisibility = (): void => {
+		const anyReady = Boolean(wallets.applepay?.ready || wallets.googlepay?.ready);
+		$('#awx-express-checkout-wrapper').toggle(anyReady);
+		if (awxExpressCheckoutSettings.isShowButtonOnProductPage) {
+			$('#awx-express-checkout-button-separator').toggle(anyReady);
+		}
+	};
+
+	const destroyWallet = (wallet: ExpressCheckoutWallet): void => {
+		const prev = wallets[wallet];
+		delete wallets[wallet];
+		prev?.el.destroy();
+	};
+
+	const mountWallet = <T extends ClassicWallet>(
+		wallet: ExpressCheckoutWallet,
+		current: T,
+		containerId: string,
+		btnSelector: string,
+		getUpdate: () => Record<string, unknown>,
+		// eslint-disable-next-line @typescript-eslint/no-explicit-any
+		getOrderPayload: (event: any) => unknown,
+	): () => boolean => {
+		const mountedTotalKey = lastRenderedTotalKey;
+		wallets[wallet] = { el: current, ready: false };
+		const isCurrent = () => wallets[wallet]?.el === current;
+		// eslint-disable-next-line @typescript-eslint/no-explicit-any
+		const listen = (current as unknown as { on(event: string, cb: (ev: any) => void): void });
+		current.mount(containerId);
+		listen.on('ready', () => {
+			if (!isCurrent()) return;
+			wallets[wallet]!.ready = true;
+			trackRendered(wallet);
+			$('#awx-express-checkout-wrapper').show();
+			$(btnSelector).show();
+			if (awxExpressCheckoutSettings.isShowButtonOnProductPage) $('#awx-express-checkout-button-separator').show();
+			if (wallet === 'googlepay') $('.awx-express-checkout-error').html('').hide();
+			if (lastRenderedTotalKey !== mountedTotalKey) (current as ExpressCheckoutPaymentElement).update?.(getUpdate());
+		});
+		listen.on('click', () => { $('.awx-express-checkout-error').html('').hide(); });
+		listen.on('authorized', async (event) => {
+			track(EVENTS.SUBMITTED, { payment_method: wallet });
+			try {
+				if (wallet === 'googlepay') {
+					const added = await ensureProductInCart();
+					if (!isCurrent()) return;
+					if (!added?.success) throw { messages: added?.message || '' };
+				}
+				const order = await createOrder(getOrderPayload(event), wallet) as OrderResponse;
+				if (!isCurrent()) return;
+				if (order.redirect_url) { location.href = order.redirect_url; return; }
+				airwallexExpressCheckout.processPayment(current, order, wallet);
+			} catch (error) {
+				if (!isCurrent()) return;
+				removePageMask();
+				abortExpressCheckoutPayment(current, wallet);
+				showExpressCheckoutError((error as OrderResponse)?.messages);
+				console.warn('Wallet order failed', { code: 'order_request_failed', wallet });
+			}
+		});
+		listen.on('error', (event) => {
+			const err = event?.detail?.error;
+			const message = err?.detail ?? err?.message ?? '';
+			const isScriptLoadError = /unable to load script/i.test(message);
+			const isPreReadyOrUnsupported = !wallets[wallet]?.ready || isScriptLoadError || err?.code === 'un_support';
+			if (isPreReadyOrUnsupported) {
+				(event as unknown as Event)?.stopPropagation?.();
+			}
+			if (isScriptLoadError) {
+				console.warn('Wallet error', message);
+			} else {
+				console.error('Wallet error');
+			}
+			if (isCurrent() && isPreReadyOrUnsupported) {
+				if (err?.code === 'un_support') unsupportedWallets.add(wallet);
+				destroyWallet(wallet);
+				$(btnSelector).hide();
+				syncWrapperVisibility();
+			}
+		});
+		return isCurrent;
+	};
+
 	const airwallexExpressCheckout = {
 		init: async function (force = false): Promise<void> {
 			// if settings are not available, do not proceed
@@ -170,70 +268,77 @@ jQuery(function ($) {
 			}
 
 			// get cart details
-			globalCartDetails = awxCommonData.getExpressCheckoutData.isVirtualProductPage ? await getEstimatedCartDetails() : await getCartDetails();
-
-			const totalKey = getCartTotalKey(globalCartDetails);
-			// Checkout `updated_checkout` omits force so we can skip a
-			// destroy/remount when the total did not change. Cart, product
-			// page, and mini cart always pass force=true.
-			if (!force && totalKey === lastRenderedTotalKey && (applePay || googlepay)) {
+			const cartDetails = awxCommonData.getExpressCheckoutData.isVirtualProductPage ? await getEstimatedCartDetails() : await getCartDetails();
+			if (!cartDetails?.success) {
 				return;
 			}
+			globalCartDetails = cartDetails;
+
+			const totalKey = getCartTotalKey(globalCartDetails);
+			const structureKey = getCartStructureKey(globalCartDetails);
+			const preserveElements = !force && structureKey === lastRenderedStructureKey;
+			if (preserveElements && totalKey !== lastRenderedTotalKey) {
+				if (wallets.applepay?.ready) (wallets.applepay.el as ExpressCheckoutPaymentElement).update?.(airwallexExpressCheckout.getApplePayUpdateOptions(globalCartDetails) as Record<string, unknown>);
+				if (wallets.googlepay?.ready) (wallets.googlepay.el as ExpressCheckoutPaymentElement).update?.(airwallexExpressCheckout.getGoogleTransactionInfo(globalCartDetails) as Record<string, unknown>);
+			}
 			lastRenderedTotalKey = totalKey;
+			lastRenderedStructureKey = structureKey;
 
 			const { checkout } = awxExpressCheckoutSettings;
-
-			if (awxExpressCheckoutSettings.applePayEnabled
-				&& paymentMode in checkout.allowedCardNetworks.applepay
-				&& checkout.allowedCardNetworks.applepay[paymentMode].length > 0) {
-					// destroy the element first to prevent duplicate
-				if (applePay) {
-					applePay.destroy();
+			const getWalletNetworks = (wallet: ExpressCheckoutWallet): string[] => {
+				const raw = checkout?.allowedCardNetworks?.[wallet]?.[paymentMode] ?? [];
+				return wallet === 'googlepay' ? getSupportedNetworksForGooglePay(raw) : getSupportedNetworksForApplePay(raw);
+			};
+			const initWallet = (wallet: ExpressCheckoutWallet, enabled: boolean, initFn: () => void) => {
+				if ((preserveElements && wallets[wallet])
+					|| !enabled
+					|| unsupportedWallets.has(wallet)
+					|| getWalletNetworks(wallet).length === 0) {
+					return;
 				}
-				airwallexExpressCheckout.initApplePayButton();
-			}
-
-			if (awxExpressCheckoutSettings.googlePayEnabled
-				&& paymentMode in checkout.allowedCardNetworks.googlepay
-				&& checkout.allowedCardNetworks.googlepay[paymentMode].length > 0) {
-					// destroy the element first to prevent duplicate
-				if (googlepay) {
-					googlepay.destroy();
+				try {
+					destroyWallet(wallet);
+					initFn();
+				} catch {
+					destroyWallet(wallet);
+					syncWrapperVisibility();
+					console.warn(`Failed to initialize ${wallet}`);
 				}
-				airwallexExpressCheckout.initGooglePayButton();
+			};
+			initWallet('applepay', awxExpressCheckoutSettings.applePayEnabled, () => airwallexExpressCheckout.initApplePayButton());
+			const googlePayNetworks = getWalletNetworks('googlepay');
+			const googlePayEnabled = awxExpressCheckoutSettings.googlePayEnabled
+				&& !unsupportedWallets.has('googlepay')
+				&& await isGooglePayReady(googlePayNetworks, awxExpressCheckoutSettings.env);
+			if (!googlePayEnabled) {
+				destroyWallet('googlepay');
+				$('.awx-google-pay-btn').hide();
+				syncWrapperVisibility();
+			} else {
+				initWallet('googlepay', true, () => airwallexExpressCheckout.initGooglePayButton());
 			}
 		},
 
-		initGooglePayButton: async function (): Promise<void> {
-			const googlePayRequestOptions = await airwallexExpressCheckout.getGooglePayRequestOptions();
-			// Cast `Partial<...>` to the non-partial option type at the SDK
-			// boundary so the precise `createElement('googlePayButton', ...)`
-			// overload resolves; the runtime tolerates the missing-at-type
-			// `amount` when `cartDetails.success` is false (the builder
-			// returns `{}` in that branch and the CDN no-ops).
-			googlepay = Airwallex!.createElement('googlePayButton', googlePayRequestOptions as Payment.GooglePayButtonOptions)!;
-			googlepay.mount('awx-ec-google-pay-btn');
-			trackRendered('googlepay');
+		initGooglePayButton: function (): void {
+			const googlePayRequestOptions = airwallexExpressCheckout.getGooglePayRequestOptions(globalCartDetails);
+			const current = Airwallex!.createElement('googlePayButton', googlePayRequestOptions as Payment.GooglePayButtonOptions)!;
+			const isCurrent = mountWallet(
+				'googlepay', current, 'awx-ec-google-pay-btn', '.awx-google-pay-btn',
+				() => airwallexExpressCheckout.getGoogleTransactionInfo(globalCartDetails) as Record<string, unknown>,
+				event => event.detail.paymentData,
+			);
 
-			googlepay.on('ready', () => {
-				$('#awx-express-checkout-wrapper').show();
-				$('.awx-google-pay-btn').show();
-				if (awxExpressCheckoutSettings.isShowButtonOnProductPage) {
-					$('#awx-express-checkout-button-separator').show();
-				}
-				$('.awx-express-checkout-error').html('').hide();
-			});
-
-			googlepay.on('click', () => {
-				$('.awx-express-checkout-error').html('').hide();
-			});
-
-			googlepay!.on('shippingAddressChange', async (event) => {
+			current.on('shippingAddressChange', async (event) => {
 				const { callbackTrigger, shippingAddress } = event.detail.intermediatePaymentData;
 
 				// add product to the cart which is required for shipping calculation
-				if (callbackTrigger == 'INITIALIZE' && awxCommonData.getExpressCheckoutData.isProductPage && awxExpressCheckoutSettings.isShowButtonOnProductPage) {
-					await addToCart();
+				if (callbackTrigger == 'INITIALIZE') {
+					const added = await ensureProductInCart();
+					if (!isCurrent()) return;
+					if (!added?.success) {
+						current.update({ error: { reason: 'OTHER_ERROR', message: added?.message || '', intent: 'SHIPPING_ADDRESS' } as google.payments.api.PaymentDataError });
+						return;
+					}
 				}
 
 				let paymentDataRequestUpdate: Partial<Payment.GooglePayButtonOptions> = {};
@@ -242,6 +347,7 @@ jQuery(function ($) {
 				// `shippingAddressChange` event. Non-null assert here so
 				// the verbatim call stays intact.
 				const response = await updateShippingOptions(shippingAddress!) as ShippingResponse;
+				if (!isCurrent()) return;
 				if (response && response.success && response.shipping) {
 					awxShippingOptions = {
 						shippingMethods: response.shipping.shippingMethods,
@@ -265,10 +371,10 @@ jQuery(function ($) {
 					} as google.payments.api.PaymentDataError;
 					paymentDataRequestUpdate.error = shippingAddressError;
 				}
-				googlepay!.update(paymentDataRequestUpdate);
+				current.update(paymentDataRequestUpdate);
 			});
 
-			googlepay!.on('shippingMethodChange', async (event) => {
+			current.on('shippingMethodChange', async (event) => {
 				const { shippingOptionData } = event.detail.intermediatePaymentData;
 
 				let paymentDataRequestUpdate: Partial<Payment.GooglePayButtonOptions> = {};
@@ -276,6 +382,7 @@ jQuery(function ($) {
 				// as optional but the CDN always emits it for the
 				// `shippingMethodChange` event.
 				const response = await updateShippingDetails(shippingOptionData!.id, awxShippingOptions.shippingMethods) as ShippingResponse;
+				if (!isCurrent()) return;
 				if (response && response.success && response.cart) {
 					paymentDataRequestUpdate = airwallexExpressCheckout.getGoogleTransactionInfo(response['cart']);
 				} else {
@@ -288,34 +395,11 @@ jQuery(function ($) {
 					paymentDataRequestUpdate.error = shippingOptionError;
 				}
 
-				googlepay!.update(paymentDataRequestUpdate);
-			});
-
-			googlepay!.on('authorized', async (event) => {
-				track(EVENTS.SUBMITTED, { payment_method: 'googlepay' });
-				try {
-					if (awxCommonData.getExpressCheckoutData.isProductPage && awxExpressCheckoutSettings.isShowButtonOnProductPage) await addToCart();
-					const order = await createOrder(event.detail.paymentData, 'googlepay') as OrderResponse;
-					if (order.redirect_url) {
-						location.href = order.redirect_url;
-						return;
-					}
-					airwallexExpressCheckout.processPayment(googlepay!, order, 'googlepay');
-				} catch (error) {
-					removePageMask();
-					abortExpressCheckoutPayment(googlepay, 'googlepay');
-					showExpressCheckoutError((error as OrderResponse)?.messages);
-					console.warn(error);
-				}
-			});
-
-			googlepay!.on('error', (event) => {
-				console.error('There was an error', event);
+				current.update(paymentDataRequestUpdate);
 			});
 		},
 
-		getGooglePayRequestOptions: async function (): Promise<Partial<Payment.GooglePayButtonOptions>> {
-			const cartDetails = (awxCommonData.getExpressCheckoutData.isVirtualProductPage ? await getEstimatedCartDetails() : await getCartDetails()) as CartDetailsResponse;
+		getGooglePayRequestOptions: function (cartDetails: CartDetailsResponse): Partial<Payment.GooglePayButtonOptions> {
 			const { button, checkout, merchantInfo } = awxExpressCheckoutSettings;
 
 			if (!cartDetails.success) {
@@ -336,6 +420,11 @@ jQuery(function ($) {
 				mode: mode,
 				buttonColor: buttonColor,
 				buttonType: buttonType,
+				appearance: {
+					rules: {
+						'.GooglePayButton': { height: button.height },
+					},
+				},
 				emailRequired: true,
 				billingAddressRequired: !(checkout.isVirtualPurchase && checkout.isSkipBillingForVirtual),
 				billingAddressParameters: {
@@ -387,134 +476,93 @@ jQuery(function ($) {
 			};
 		},
 
-		initApplePayButton: () => {
+		getApplePayUpdateOptions: function (
+			cartDetails: CartDetailsResponse,
+			shippingOptions?: Array<{ id: string; label: string; description?: string; amount?: number }>,
+		): Partial<Payment.ApplePayButtonUpdateOptions> {
 			const { checkout } = awxExpressCheckoutSettings;
+			return {
+				amount: {
+					value: cartDetails?.orderInfo?.total?.amount || 0,
+					currency: airwallexExpressCheckout.getApplePayCurrency(cartDetails),
+				},
+				lineItems: getAppleFormattedLineItems(cartDetails.orderInfo?.displayItems ?? []),
+				...(shippingOptions ? { shippingMethods: getAppleFormattedShippingOptions(shippingOptions) } : {}),
+				totalPriceLabel: checkout.totalPriceLabel,
+			} as unknown as Partial<Payment.ApplePayButtonUpdateOptions>;
+		},
+
+		initApplePayButton: () => {
 			const applePayRequestOptions = airwallexExpressCheckout.getApplePayRequestOptions(globalCartDetails);
-			// See `initGooglePayButton` for why this casts to the non-
-			// partial option type at the SDK boundary.
-			applePay = Airwallex!.createElement('applePayButton', applePayRequestOptions as Payment.ApplePayButtonOptions) as ApplePayElement;
-			applePay.mount('awx-ec-apple-pay-btn');
-			trackRendered('applepay');
+			const current = Airwallex!.createElement('applePayButton', applePayRequestOptions as Payment.ApplePayButtonOptions) as ApplePayElement;
+			const isCurrent = mountWallet(
+				'applepay', current, 'awx-ec-apple-pay-btn', '.awx-apple-pay-btn',
+				() => airwallexExpressCheckout.getApplePayUpdateOptions(globalCartDetails) as Record<string, unknown>,
+				event => {
+					const payment = (event.detail.paymentData ?? {}) as Record<string, unknown>;
+					payment['shippingMethods'] = shippingMethods;
+					return payment;
+				},
+			);
 
-			applePay.on('ready', () => {
-				$('#awx-express-checkout-wrapper').show();
-				$('.awx-apple-pay-btn').show();
-				if (awxExpressCheckoutSettings.isShowButtonOnProductPage) {
-					$('#awx-express-checkout-button-separator').show();
+			current.on('validateMerchant', async (event) => {
+				const added = await ensureProductInCart();
+				if (!isCurrent()) return;
+				if (!added?.success) {
+					current.fail({ message: added?.message });
+					return;
 				}
-			});
-
-			applePay.on('click', () => {
-				$('.awx-express-checkout-error').html('').hide();
-			});
-
-			applePay!.on('validateMerchant', async (event) => {
-				if (awxCommonData.getExpressCheckoutData.isProductPage && awxExpressCheckoutSettings.isShowButtonOnProductPage) await addToCart();
 				const merchantSession = await startPaymentSession(event.detail.validationURL) as { paymentSession?: unknown; error?: unknown };
+				if (!isCurrent()) return;
 				const { paymentSession, error } = merchantSession;
 
 				if (paymentSession) {
-					applePay!.completeValidation(paymentSession);
+					current.completeValidation(paymentSession);
 				} else {
-					applePay!.fail(error);
+					current.fail(error);
 				}
 			});
 
-			applePay!.on('shippingAddressChange', async (event) => {
+			current.on('shippingAddressChange', async (event) => {
 				const cartDetails = await getCartDetails() as CartDetailsResponse;
+				if (!isCurrent()) return;
 				if (cartDetails.success) {
 					if (cartDetails.requiresShipping) {
 						const response = await updateShippingOptions(event.detail.shippingAddress) as ShippingResponse;
+						if (!isCurrent()) return;
 						if (response && response.success && response.shipping && response.cart) {
 							const { shipping, cart } = response;
 							shippingMethods = shipping.shippingMethods;
-							// CDN accepts a looser `update()` payload than the
-							// published `Partial<ApplePayButtonUpdateOptions>`
-							// (Amount allows omitted currency; lineItems'
-							// `amount` is a number rather than a string;
-							// shippingMethods' `detail` is optional). Lift
-							// to a typed local and cast through `unknown` so
-							// the verbatim payload stays intact.
-							const updateOptions = {
-								amount: {
-									value: cart?.orderInfo?.total?.amount || 0,
-									currency: airwallexExpressCheckout.getApplePayCurrency(cart),
-								},
-								lineItems: getAppleFormattedLineItems(cart.orderInfo?.displayItems ?? []),
-								shippingMethods: getAppleFormattedShippingOptions(shipping.shippingOptions),
-								totalPriceLabel: checkout.totalPriceLabel,
-							} as unknown as Partial<Payment.ApplePayButtonUpdateOptions>;
-							applePay!.update(updateOptions);
+							current.update(airwallexExpressCheckout.getApplePayUpdateOptions(cart, shipping.shippingOptions));
 						} else {
 							shippingMethods = [];
 							console.warn(response?.message);
-							applePay!.fail({
+							current.fail({
 								message: response?.message,
 							});
 						}
 					} else {
-						// See `requiresShipping` branch above for the cast rationale.
-						const updateOptions = {
-							amount: {
-								value: cartDetails?.orderInfo?.total?.amount || 0,
-								currency: airwallexExpressCheckout.getApplePayCurrency(cartDetails),
-							},
-							lineItems: getAppleFormattedLineItems(cartDetails.orderInfo?.displayItems ?? []),
-							totalPriceLabel: checkout.totalPriceLabel,
-						} as unknown as Partial<Payment.ApplePayButtonUpdateOptions>;
-						applePay!.update(updateOptions);
+						current.update(airwallexExpressCheckout.getApplePayUpdateOptions(cartDetails));
 					}
 				} else {
 					console.warn(cartDetails.message);
-					applePay!.fail({
+					current.fail({
 						message: cartDetails.message,
 					});
 				}
 			});
 
-			applePay!.on('shippingMethodChange', async (event) => {
+			current.on('shippingMethodChange', async (event) => {
 				const response = await updateShippingDetails(event.detail.shippingMethod.identifier, shippingMethods) as ShippingResponse;
+				if (!isCurrent()) return;
 				if (response && response.success && response.cart) {
-					const { cart } = response;
-					// See `shippingAddressChange` for the cast rationale.
-					const updateOptions = {
-						amount: {
-							value: cart?.orderInfo?.total?.amount || 0,
-							currency: airwallexExpressCheckout.getApplePayCurrency(cart),
-						},
-						lineItems: getAppleFormattedLineItems(cart.orderInfo?.displayItems ?? []),
-						totalPriceLabel: checkout.totalPriceLabel,
-					} as unknown as Partial<Payment.ApplePayButtonUpdateOptions>;
-					applePay!.update(updateOptions);
+					current.update(airwallexExpressCheckout.getApplePayUpdateOptions(response.cart));
 				} else {
 					console.warn(response.message);
-					applePay!.fail({
+					current.fail({
 						message: response?.message,
 					});
 				}
-			});
-
-			applePay!.on('authorized', async (event) => {
-				track(EVENTS.SUBMITTED, { payment_method: 'applepay' });
-				try {
-					const payment = (event.detail.paymentData ?? {}) as Record<string, unknown>;
-					payment['shippingMethods'] = shippingMethods;
-					const order = await createOrder(payment, 'applepay') as OrderResponse;
-					if (order.redirect_url) {
-						location.href = order.redirect_url;
-						return;
-					}
-					airwallexExpressCheckout.processPayment(applePay!, order, 'applepay');
-				} catch (error) {
-					removePageMask();
-					abortExpressCheckoutPayment(applePay, 'applepay');
-					showExpressCheckoutError((error as OrderResponse)?.messages);
-					console.warn(error);
-				}
-			});
-
-			applePay!.on('error', (event) => {
-				console.error('There was an error', event);
 			});
 		},
 
@@ -534,7 +582,6 @@ jQuery(function ($) {
 			} = awxExpressCheckoutSettings;
 			const {
 				countryCode,
-				currencyCode,
 				orderInfo,
 				requiresShipping
 			} = cartDetails;
@@ -557,6 +604,14 @@ jQuery(function ($) {
 				mode: mode,
 				buttonColor: buttonColor,
 				buttonType: buttonType,
+				appearance: {
+					rules: {
+						'.ApplePayButton': { height: button.height },
+					},
+				},
+				style: {
+					height: button.height,
+				},
 				origin: window.location.origin,
 				totalPriceLabel: checkout.totalPriceLabel,
 				countryCode: countryCode ? countryCode : checkout.countryCode,
@@ -573,8 +628,9 @@ jQuery(function ($) {
 		},
 
 		processError(data: OrderResponse, err: { message?: string }): void {
+			const orderId = data.order_id ?? data.payload?.orderId;
 			$.ajax({
-				url: awxCommonData.updateOrderStatusAfterPaymentDecline.url + '&security=' + awxCommonData.updateOrderStatusAfterPaymentDecline.nonce + "&order_id=" + data.order_id,
+				url: awxCommonData.updateOrderStatusAfterPaymentDecline.url + '&security=' + awxCommonData.updateOrderStatusAfterPaymentDecline.nonce + "&order_id=" + orderId,
 				method: 'GET',
 				dataType: 'json',
 				success: function (response: { success?: boolean; message?: string }) {
@@ -600,53 +656,29 @@ jQuery(function ($) {
 		processPayment: (element: any, data: OrderResponse, wallet: ExpressCheckoutWallet): void => {
 			maskPageWhileLoading(50000);
 			if (data.result === 'success' && data.payload?.clientSecret) {
-				const {
-					createConsent,
-					clientSecret,
-					confirmationUrl,
-				} = data.payload;
-
+				const { createConsent, clientSecret, confirmationUrl, paymentIntentId } = data.payload;
+				const confirmPayload: { client_secret: string; payment_consent?: Record<string, string> } = {
+					client_secret: clientSecret,
+				};
 				if (createConsent) {
-					element.confirmIntent({
-						client_secret: clientSecret,
-						payment_consent: {
-							'next_triggered_by': 'merchant',
-							'merchant_trigger_reason': 'scheduled',
-						}
-					}).then(() => {
-						logBrowserConfirm(data.payload?.paymentIntentId, wallet);
-						location.href = confirmationUrl as string;
-					}).catch((error: { message?: string }) => {
-						logFailure(wallet, error?.message);
-						airwallexExpressCheckout.processError(data, error)
-					});
-				} else {
-					element.confirmIntent({
-						client_secret: clientSecret,
-					}).then(() => {
-						logBrowserConfirm(data.payload?.paymentIntentId, wallet);
-						location.href = confirmationUrl as string;
-					}).catch((error: { message?: string }) => {
-						logFailure(wallet, error?.message);
-						airwallexExpressCheckout.processError(data, error)
-					});
+					confirmPayload.payment_consent = {
+						next_triggered_by: 'merchant',
+						merchant_trigger_reason: 'scheduled',
+					};
 				}
+				element.confirmIntent(confirmPayload).then(() => {
+					logBrowserConfirm(paymentIntentId, wallet);
+					location.href = confirmationUrl as string;
+				}).catch((error: { message?: string }) => {
+					logFailure(wallet, error?.message);
+					airwallexExpressCheckout.processError(data, error);
+				});
 			} else {
 				abortExpressCheckoutPayment(element, wallet);
 				removePageMask();
 				showExpressCheckoutError(data?.messages as string);
 				console.warn(data);
 			}
-		},
-
-		/**
-		 * Change the height of the button according to settings
-		 */
-		setButtonHeight: function (): void {
-			const { button } = awxExpressCheckoutSettings;
-			const height = button.height;
-			$('.awx-apple-pay-btn apple-pay-button').css('--apple-pay-button-height', height);
-			$('.awx-google-pay-btn button').css('height', height);
 		},
 	};
 
@@ -661,7 +693,10 @@ jQuery(function ($) {
 		dataType: 'json'
 		// eslint-disable-next-line @typescript-eslint/no-explicit-any
 	}).done(function (expressCheckoutData: any) {
-		window.awxExpressCheckoutSettings = expressCheckoutData?.data;
+		if (!expressCheckoutData?.data || typeof Airwallex === 'undefined') {
+			return;
+		}
+		window.awxExpressCheckoutSettings = expressCheckoutData.data;
 		window.awxExpressCheckoutSettings.checkout = awxCommonData.getExpressCheckoutData.checkout!;
 		window.awxExpressCheckoutSettings.checkout.allowedCardNetworks = expressCheckoutData?.data?.allowedCardNetworks;
 

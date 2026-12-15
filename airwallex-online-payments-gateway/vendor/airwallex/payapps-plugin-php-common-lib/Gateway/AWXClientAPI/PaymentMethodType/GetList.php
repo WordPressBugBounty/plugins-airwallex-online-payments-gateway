@@ -103,7 +103,7 @@ class GetList extends AbstractApi
         }
         return new GetListStruct([
             'items' => $items,
-            'has_more' => $responseArray['has_more'],
+            'has_more' => !empty($responseArray['has_more']),
         ]);
     }
 }

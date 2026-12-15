@@ -107,23 +107,25 @@ class CurrencySwitcher
         return $this->transactionId ?? '';
     }
 
+    public function getCacheKey(): string
+    {
+        return $this->buildHashedCacheKey('awx_currency_switcher', [
+            $this->getTargetCurrency(), $this->getPaymentCurrency(), (string) $this->getPaymentAmount(), $this->getTransactionId(),
+        ]);
+    }
+
     /**
      * @return StructQuote
      * @throws Exception
      */
     public function get(): StructQuote
     {
-        $cacheName = "awx_currency_switcher"
-                . '_' . $this->getTargetCurrency()
-                . '_' . $this->getPaymentCurrency()
-                . '_' . $this->getPaymentAmount()
-                . '_' . $this->getTransactionId();
         return $this->cacheRemember(
-            $cacheName,
+            $this->getCacheKey(),
             function () {
-                return $this->createQuote()->setPaymentCurrency($this->paymentCurrency)
-                    ->setTargetCurrency($this->targetCurrency)
-                    ->setPaymentAmount($this->paymentAmount)
+                return $this->createQuote()->setPaymentCurrency($this->getPaymentCurrency())
+                    ->setTargetCurrency($this->getTargetCurrency())
+                    ->setPaymentAmount($this->getPaymentAmount())
                     ->setType('currency_switcher')
                     ->send();
             },

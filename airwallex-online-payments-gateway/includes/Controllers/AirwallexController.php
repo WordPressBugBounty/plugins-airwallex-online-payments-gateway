@@ -9,6 +9,7 @@ use Airwallex\Gateways\Main;
 use Airwallex\Gateways\WeChat;
 use Airwallex\Services\LogService;
 use Airwallex\Services\OrderService;
+use Airwallex\Services\WebhookProvisioningService;
 use Airwallex\Services\WebhookService;
 use Airwallex\Gateways\AirwallexGatewayTrait;
 use Airwallex\PayappsPlugin\CommonLibrary\Exception\UnauthorizedException;
@@ -28,7 +29,7 @@ class AirwallexController {
 
 	use AirwallexGatewayTrait;
 
-	protected $logService;
+	protected ?LogService $logService = null;
 
 	public function __construct() {
 		$this->logService = LogService::getInstance();
@@ -68,7 +69,12 @@ class AirwallexController {
 			include AIRWALLEX_PLUGIN_PATH . '/html/card-payment.php';
 			die;
 		} catch ( Exception $e ) {
-			LogService::getInstance()->error(__METHOD__ . ' - Card payment controller action failed', $e->getMessage(), LogService::CARD_ELEMENT_TYPE );
+			LogService::getInstance()->error(
+				'Card payment controller action failed.',
+				LogService::exceptionMetadata( $e ),
+				LogService::CARD_ELEMENT_TYPE,
+				RemoteLog::ON_PAYMENT_CREATION_ERROR
+			);
 			wc_add_notice( __( 'Airwallex payment error', 'airwallex-online-payments-gateway' ), 'error' );
 			wp_safe_redirect( wc_get_checkout_url() );
 			die;
@@ -94,7 +100,12 @@ class AirwallexController {
 			include AIRWALLEX_PLUGIN_PATH . '/html/drop-in-payment.php';
 			die;
 		} catch ( Exception $e ) {
-			LogService::getInstance()->error( __METHOD__ . ' - Drop in payment controller action failed', $e->getMessage(), LogService::CARD_ELEMENT_TYPE );
+			LogService::getInstance()->error(
+				'Drop-in payment controller action failed.',
+				LogService::exceptionMetadata( $e ),
+				LogService::DROP_IN_ELEMENT_TYPE,
+				RemoteLog::ON_PAYMENT_CREATION_ERROR
+			);
 			wc_add_notice( __( 'Airwallex payment error', 'airwallex-online-payments-gateway' ), 'error' );
 			wp_safe_redirect( wc_get_checkout_url() );
 			die;
@@ -118,7 +129,12 @@ class AirwallexController {
 			include AIRWALLEX_PLUGIN_PATH . '/html/wechat.php';
 			die;
 		} catch ( Exception $e ) {
-			$this->logService->error( __METHOD__ . ' - WeChat payment controller action failed', $e->getMessage(), LogService::WECHAT_ELEMENT_TYPE );
+			$this->logService->error(
+				'WeChat payment controller action failed.',
+				LogService::exceptionMetadata( $e ),
+				LogService::WECHAT_ELEMENT_TYPE,
+				RemoteLog::ON_PAYMENT_CREATION_ERROR
+			);
 			wc_add_notice( __( 'Airwallex payment error', 'airwallex-online-payments-gateway' ), 'error' );
 			wp_safe_redirect( wc_get_checkout_url() );
 			die;
@@ -138,22 +154,17 @@ class AirwallexController {
 			}
 
 			// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- wc_clean() recursively sanitizes the value, but the sniff doesn't recognize it.
-			$order_key = isset($_GET['order_ref']) ? wc_clean( wp_unslash( $_GET['order_ref'] ) ) : '';
+			$order_key = isset($_GET['order_ref']) && is_string($_GET['order_ref']) ? wc_clean( wp_unslash( $_GET['order_ref'] ) ) : '';
+			$order_key = is_string( $order_key ) ? $order_key : '';
 			$order_id  = isset($_GET['order_id']) ? absint( $_GET['order_id'] ) : 0;
 			$order     = wc_get_order( $order_id );
-			if ( ! $order || ! hash_equals( $order_key, $order->get_order_key() ) || ! $order->needs_payment() ) {
-				throw new Exception( __( 'You are not authorized to update this order.', 'airwallex-online-payments-gateway' ) );
-			}
-			$order_user_id   = (int) $order->get_customer_id( '' );
-			$current_user_id = get_current_user_id();
-			if ( ( $order_user_id > 0 && ( $current_user_id <= 0 || $order_user_id !== $current_user_id ) )
-				|| ! current_user_can( 'pay_for_order', $order_id ) ) {
+			if ( ! Util::canPayOrder( $order, $order_key ) ) {
 				throw new Exception( __( 'You are not authorized to update this order.', 'airwallex-online-payments-gateway' ) );
 			}
 
 			// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- wc_clean() recursively sanitizes the value, but the sniff doesn't recognize it.
-			$payment_method_id = isset( $_POST['payment_method'] ) ? wc_clean( wp_unslash( $_POST['payment_method'] ) ) : false;
-			if ( ! $payment_method_id ) {
+			$payment_method_id = isset( $_POST['payment_method'] ) && is_string( $_POST['payment_method'] ) ? wc_clean( wp_unslash( $_POST['payment_method'] ) ) : false;
+			if ( ! is_string( $payment_method_id ) || 0 !== strpos( $payment_method_id, 'airwallex_' ) ) {
 				throw new Exception( __( 'Invalid payment method.', 'airwallex-online-payments-gateway' ) );
 			}
 			$available_gateways = WC()->payment_gateways->get_available_payment_gateways();
@@ -161,6 +172,30 @@ class AirwallexController {
 			if ( ! $payment_method ) {
 				throw new Exception( __( 'Invalid payment method.', 'airwallex-online-payments-gateway' ) );
 			}
+
+			$error_count_before = function_exists( 'wc_notice_count' ) ? wc_notice_count( 'error' ) : 0;
+
+			// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Core WooCommerce hook.
+			do_action( 'woocommerce_before_pay_action', $order );
+
+			// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Core WooCommerce filter.
+			$terms_required = ! empty( $_POST['terms-field'] ) || ( apply_filters( 'woocommerce_checkout_show_terms', true ) && function_exists( 'wc_terms_and_conditions_checkbox_enabled' ) && wc_terms_and_conditions_checkbox_enabled() );
+			if ( $terms_required && empty( $_POST['terms'] ) ) {
+				wp_send_json( array( 'result' => 'fail', 'error' => __( 'Please read and accept the terms and conditions to proceed with your order.', 'airwallex-online-payments-gateway' ) ) );
+			}
+
+			if ( false === $payment_method->validate_fields() || ( function_exists( 'wc_notice_count' ) && wc_notice_count( 'error' ) > $error_count_before ) ) {
+				$notices       = function_exists( 'wc_get_notices' ) ? wc_get_notices( 'error' ) : array();
+				$last_notice   = end( $notices );
+				$error_message = is_array( $last_notice ) && ! empty( $last_notice['notice'] )
+					? wp_strip_all_tags( $last_notice['notice'] )
+					: __( 'We were unable to process your payment. Please try again.', 'airwallex-online-payments-gateway' );
+				if ( function_exists( 'wc_clear_notices' ) ) {
+					wc_clear_notices();
+				}
+				wp_send_json( array( 'result' => 'fail', 'error' => $error_message ) );
+			}
+
 			$order->set_payment_method( $payment_method );
 			$order->save();
 
@@ -168,11 +203,21 @@ class AirwallexController {
 
 			wp_send_json($result);
 		} catch ( Exception $e ) {
-			$this->logService->error( __METHOD__, $e->getMessage() );
-			wc_add_notice( __( 'We were unable to process your payment. Please try again.', 'airwallex-online-payments-gateway' ), 'error' );
+			$extra = array();
+			if ( isset( $order_id ) && $order_id > 0 ) {
+				$extra['order_id'] = $order_id;
+			}
+			$this->logService->error(
+				'Order pay checkout action failed.',
+				LogService::exceptionMetadata( $e, $extra ),
+				isset( $payment_method_id ) && is_string( $payment_method_id ) ? $payment_method_id : '',
+				RemoteLog::ON_PAYMENT_CREATION_ERROR
+			);
+			$errorMessage = __( 'We were unable to process your payment. Please try again.', 'airwallex-online-payments-gateway' );
+			wc_add_notice( $errorMessage, 'error' );
 			wp_send_json([
 				'result' => 'fail',
-				'error' => $e->getMessage(),
+				'error' => $errorMessage,
 			]);
 		}
 	}
@@ -185,11 +230,12 @@ class AirwallexController {
 			$errorMessage = 'Order confirmation error: Unable to retrieve a valid intent ID.';
 			$diagnosticParams = [
 				// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Diagnostic logging of the redirect-back query string; not used for any state change.
-				'order_id'            => isset( $_GET['order_id'] ) ? (int) $_GET['order_id'] : null,
+				'order_id'          => isset( $_GET['order_id'] ) ? (int) $_GET['order_id'] : null,
 				// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Diagnostic logging of the redirect-back query string; not used for any state change.
-				'awx_return_result'   => isset( $_GET['awx_return_result'] ) ? sanitize_text_field( wp_unslash( $_GET['awx_return_result'] ) ) : null,
+				'awx_return_result' => isset( $_GET['awx_return_result'] ) ? sanitize_text_field( wp_unslash( $_GET['awx_return_result'] ) ) : null,
+				'error_code'        => RemoteLog::ERROR_CODE_UNEXPECTED_STATUS,
 			];
-			RemoteLog::error( json_encode(['msg' => $errorMessage, 'params' => $diagnosticParams]), RemoteLog::ON_PAYMENT_CONFIRMATION_ERROR);
+			LogService::remoteError( $errorMessage, RemoteLog::ON_PAYMENT_CONFIRMATION_ERROR, $diagnosticParams);
 			throw new Exception( esc_html__( 'Order confirmation error: Unable to retrieve a valid intent ID.', 'airwallex-online-payments-gateway' ) );
 		}
 
@@ -249,7 +295,18 @@ class AirwallexController {
 			try {
 				$orderService->setPaymentSuccess($order, $paymentIntent, __METHOD__);
 			} catch (Exception $e) {
-				$this->logService->error( __METHOD__, $e->getMessage() );
+				$this->logService->error(
+					'Failed to update order status during payment confirmation.',
+					LogService::exceptionMetadata(
+						$e,
+						array(
+							'order_id'          => $order ? $order->get_id() : $orderId,
+							'payment_intent_id' => $paymentIntentId,
+						)
+					),
+					'',
+					RemoteLog::ON_PAYMENT_CONFIRMATION_ERROR
+				);
 				wc_add_notice( __( 'Your payment was received, but we had a problem updating your order. Please contact us before paying again.', 'airwallex-online-payments-gateway' ), 'error' );
 				wp_safe_redirect( wc_get_checkout_url() );
 				die;
@@ -259,7 +316,17 @@ class AirwallexController {
 				$this->logService->debug( 'paymentConfirmation() pending status: ' . $paymentIntentId );
 				$orderService->setPendingStatus( $order, $paymentIntent );
 			} else if (!$paymentIntent->isAuthorized() && !$paymentIntent->isCaptured()) {
-				$this->logService->warning( 'paymentConfirmation() invalid status: ' . $paymentIntentId );
+				$this->logService->warning(
+					'Payment confirmation received unexpected payment intent status.',
+					array(
+						'payment_intent_id' => $paymentIntentId,
+						'order_id'          => $order->get_id(),
+						'status'            => $paymentIntent->getStatus(),
+						'error_code'        => RemoteLog::ERROR_CODE_UNEXPECTED_STATUS,
+					),
+					'',
+					RemoteLog::ON_PAYMENT_STATUS_MISMATCH_WARNING
+				);
 				OrderService::getInstance()->setTemporaryOrderStateAfterDecline( $order );
 				wc_add_notice( __( 'Airwallex payment error', 'airwallex-online-payments-gateway' ), 'error' );
 				wp_safe_redirect( wc_get_checkout_url() );
@@ -281,7 +348,12 @@ class AirwallexController {
 						Card::getInstance()->syncSaveCards( $airwallexCustomerId, $currentUserId );
 					}
 				} catch ( Exception | Error $e ) {
-					$this->logService->error('Error syncing save cards: ', $e->getMessage());
+					$this->logService->error(
+						'Failed to sync saved cards.',
+						LogService::exceptionMetadata( $e, array( 'order_id' => $order->get_id(), 'payment_method' => 'card' ) ),
+						'',
+						RemoteLog::ON_SAVE_CARD_ERROR
+					);
 				}
 			}
 
@@ -296,7 +368,12 @@ class AirwallexController {
 			wp_safe_redirect( $order->get_checkout_order_received_url() );
 			die;
 		} catch ( Exception $e ) {
-			$this->logService->error( 'paymentConfirmation() payment confirmation controller action failed', $e->getMessage() );
+			$this->logService->error(
+				'Payment confirmation controller action failed.',
+				LogService::exceptionMetadata( $e ),
+				'',
+				RemoteLog::ON_PAYMENT_CONFIRMATION_ERROR
+			);
 			wc_add_notice( __( 'Airwallex payment error', 'airwallex-online-payments-gateway' ), 'error' );
 			wp_safe_redirect( wc_get_checkout_url() );
 			die;
@@ -321,10 +398,17 @@ class AirwallexController {
 			case 'cancel':
 			case 'back':
 				if ( $paymentIntent->isCaptured() || $paymentIntent->isAuthorized() ) {
-					$this->logService->warning( __METHOD__ . ' Return result does not match with intent status. ', [
-						'intentStatus' => $paymentIntent->getStatus(),
-						'returnResult' => $awxReturnResult,
-					] );
+					$this->logService->warning(
+						'Return result does not match payment intent status.',
+						array(
+							'payment_intent_id' => $paymentIntent->getId(),
+							'intentStatus'      => $paymentIntent->getStatus(),
+							'returnResult'      => $awxReturnResult,
+							'error_code'        => RemoteLog::ERROR_CODE_UNEXPECTED_STATUS,
+						),
+						'',
+						RemoteLog::ON_PAYMENT_STATUS_MISMATCH_WARNING
+					);
 				} else {
 					if ('failure' === $awxReturnResult) {
 						wc_add_notice( __( 'Payment failed to be authenticated, the payment provider declined this transaction.', 'airwallex-online-payments-gateway' ), 'error' );
@@ -347,23 +431,28 @@ class AirwallexController {
 			wp_send_json( array( 'success' => 1 ), 200 );
 			die;
 		} catch ( Exception $exception ) {
-			$this->logService->warning( 'webhook exception', array( 'msg' => $exception->getMessage() ) );
-			RemoteLog::error( json_encode( [ 'msg' => $exception->getMessage() ] ), RemoteLog::ON_PROCESS_WEBHOOK_ERROR );
+			$this->logService->error(
+				'Webhook processing failed.',
+				LogService::exceptionMetadata( $exception ),
+				'',
+				RemoteLog::ON_PROCESS_WEBHOOK_ERROR
+			);
 			wp_send_json( array( 'success' => 0 ), 401 );
 			die;
 		}
 	}
 
-	private function getRequestHeaders() {
+	private function getRequestHeaders(): array {
 		$headers = array();
 		if ( function_exists( 'getallheaders' ) ) {
 			foreach ( getallheaders() as $k => $v ) {
-				$headers[ strtolower( $k ) ] = $v;
+				$headers[ strtolower( (string) $k ) ] = $v;
 			}
 			return $headers;
 		}
 
 		foreach ( $_SERVER as $name => $value ) {
+			$name = (string) $name;
 			if ( substr( $name, 0, 5 ) === 'HTTP_' ) {
 				$headers[ str_replace( ' ', '-', strtolower( str_replace( '_', ' ', substr( $name, 5 ) ) ) ) ] = $value;
 			}
@@ -371,7 +460,7 @@ class AirwallexController {
 		return $headers;
 	}
 
-	public function connectionTest() {
+	public function connectionTest(): void {
 		check_ajax_referer('wc-airwallex-admin-settings-connection-test', 'security');
 		if ( ! current_user_can( 'manage_woocommerce' ) ) {
 			wp_send_json( array(
@@ -381,36 +470,27 @@ class AirwallexController {
 		}
 
 		// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- wc_clean() recursively sanitizes the value, but the sniff doesn't recognize it.
-		$env  = isset($_POST['env']) ? wc_clean(wp_unslash($_POST['env'])) : '';
+		$env  = isset($_POST['env']) && is_string($_POST['env']) ? wc_clean(wp_unslash($_POST['env'])) : '';
 
 		try {
+			if ( ! is_string( $env ) || ! Util::isValidEnvironment( $env ) ) {
+				throw new Exception( 'Invalid environment.' );
+			}
 			$apiClient = AdminClient::getInstance();
 			if (isset($_POST['connect_with_api_key'])) {
 				// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- wc_clean() recursively sanitizes the value, but the sniff doesn't recognize it.
-				$clientId = isset($_POST['client_id']) ? trim(wc_clean(wp_unslash($_POST['client_id']))) : '';
+				$clientId = isset($_POST['client_id']) && is_string($_POST['client_id']) ? trim((string) wc_clean(wp_unslash($_POST['client_id']))) : '';
 				// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- wc_clean() recursively sanitizes the value, but the sniff doesn't recognize it.
-				$apiKey = isset($_POST['api_key']) ? trim(wc_clean(wp_unslash($_POST['api_key']))) : '';
+				$apiKey = isset($_POST['api_key']) && is_string($_POST['api_key']) ? trim((string) wc_clean(wp_unslash($_POST['api_key']))) : '';
 				if ( APISettings::isMaskedSecret( $apiKey ) ) {
 					$apiKey = Util::getApiKey( $env );
-					$apiKey = is_string( $apiKey ) ? $apiKey : '';
 				}
 			} else {
 				$clientId = Util::getClientId( $env );
-				$apiKey = Util::getApiKey( $env );
+				$apiKey   = Util::getApiKey( $env );
 			}
 
 			if ( $apiClient->testAuth( Util::normalizeApiEnvironment( $env ), $clientId, $apiKey ) ) {
-				// Switch the store only after the credentials for that environment authenticate.
-				if ($env) {
-					update_option('airwallex_enable_sandbox', Util::isSandboxEnvironment( $env ) ? 'yes' : 'no');
-				}
-				if (isset($_POST['connect_with_api_key'])) {
-					if ( Util::ENV_PROD === Util::normalizeEnvironment( $env ) ) {
-						update_option('airwallex_connection_type', 'api_key');
-					} else {
-						update_option('airwallex_connection_type_demo', 'api_key');
-					}
-				}
 				wp_send_json([
 					'success' => true,
 					'message' => __('Connection test to Airwallex was successful.', 'airwallex-online-payments-gateway'),
@@ -422,10 +502,17 @@ class AirwallexController {
 				]);
 			}
 		} catch (Exception $e) {
-			LogService::getInstance()->error('Connection test failed', $e->getMessage());
+			LogService::getInstance()->error(
+				'Connection test failed.',
+				LogService::exceptionMetadata( $e ),
+				'',
+				RemoteLog::ON_CONNECTION_ERROR
+			);
 			wp_send_json([
 				'success' => false,
-				'message' => __('Something went wrong.', 'airwallex-online-payments-gateway'),
+				'message' => isset( $_POST['connect_with_api_key'] )
+					? __( 'Could not authenticate. Check your Client ID and API key, then retry.', 'airwallex-online-payments-gateway' )
+					: __( 'Something went wrong.', 'airwallex-online-payments-gateway' ),
 			]);
 		}
 	}
@@ -440,7 +527,7 @@ class AirwallexController {
 		}
 
 		// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- wc_clean() recursively sanitizes the value, but the sniff doesn't recognize it.
-		$env  = isset($_POST['env']) ? wc_clean(wp_unslash($_POST['env'])) : '';
+		$env  = isset($_POST['env']) && is_string($_POST['env']) ? wc_clean(wp_unslash($_POST['env'])) : '';
 
 		if (!Util::isValidEnvironment( $env )) {
 			wp_send_json([
@@ -455,6 +542,38 @@ class AirwallexController {
 		wp_send_json([
 			'success' => true,
 		]);
+	}
+
+	public function dismissWebhookNotice(): void {
+		check_ajax_referer( WebhookProvisioningService::NONCE_DISMISS_NOTICE, 'security' );
+		if ( ! current_user_can( 'manage_woocommerce' ) ) {
+			wp_send_json(
+				array(
+					'success' => false,
+					'message' => __( 'You do not have permission to perform this action.', 'airwallex-online-payments-gateway' ),
+				),
+				403
+			);
+		}
+
+		// phpcs:ignore WordPress.Security.NonceVerification.Missing -- Nonce verified by check_ajax_referer() above.
+		$env = isset( $_POST['env'] ) && is_string( $_POST['env'] ) ? sanitize_text_field( wp_unslash( $_POST['env'] ) ) : '';
+		if ( '' !== $env && ! Util::isValidEnvironment( $env ) ) {
+			wp_send_json(
+				array(
+					'success' => false,
+				),
+				400
+			);
+		}
+
+		$dismissed = WebhookProvisioningService::dismissNotice( $env );
+
+		wp_send_json(
+			array(
+				'success' => $dismissed,
+			)
+		);
 	}
 
 	public function isPOSEnabled() {
@@ -483,7 +602,7 @@ class AirwallexController {
 			]);
 		}
 		// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- wc_clean() recursively sanitizes the value, but the sniff doesn't recognize it.
-		$paymentMethodTypeFromRequest  = isset($_GET['payment_method_type']) ? wc_clean(wp_unslash($_GET['payment_method_type'])) : '';
+		$paymentMethodTypeFromRequest  = isset($_GET['payment_method_type']) && is_string($_GET['payment_method_type']) ? wc_clean(wp_unslash($_GET['payment_method_type'])) : '';
 
 		try {
 			if ($paymentMethodTypeFromRequest === 'pos') {
@@ -503,7 +622,7 @@ class AirwallexController {
 			}
 			$this->sendPaymentMethodTypeEnabledResponse(false);
 		} catch (Exception $e) {
-			LogService::getInstance()->error($e->getMessage(), __METHOD__);
+			LogService::getInstance()->error( 'Failed to check payment method availability.', LogService::exceptionMetadata( $e ), $paymentMethodTypeFromRequest );
 			wp_send_json([
 				'success' => false,
 			]);

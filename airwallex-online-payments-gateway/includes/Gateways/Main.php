@@ -8,10 +8,12 @@ use Airwallex\Client\CardClient;
 use Airwallex\Gateways\Settings\AirwallexSettingsTrait;
 use Airwallex\PayappsPlugin\CommonLibrary\Struct\PaymentMethodType;
 use Airwallex\Services\CheckoutFunnelLog;
+use Airwallex\PayappsPlugin\CommonLibrary\Gateway\PluginService\Log as RemoteLog;
 use Airwallex\Services\LogService;
 use Exception;
 use WC_Payment_Gateway;
 use Airwallex\Services\OrderService;
+use Airwallex\Services\PluginHelper;
 use Airwallex\Services\Util;
 use Airwallex\PayappsPlugin\CommonLibrary\Struct\PaymentIntent as StructPaymentIntent;
 use Airwallex\PayappsPlugin\CommonLibrary\Gateway\AWXClientAPI\PaymentIntent\Retrieve as RetrievePaymentIntent;
@@ -54,22 +56,27 @@ class Main extends WC_Payment_Gateway {
 	public static $status       = null;
 	public $logService;
 	public static $instance;
+	private static bool $hooksRegistered = false;
 
 	public function __construct() {
 		$this->max_number_of_logos = apply_filters( 'airwallex_max_number_of_logos', $this->max_number_of_logos ); // phpcs:ignore
 		$this->plugin_id           = AIRWALLEX_PLUGIN_NAME;
 		$this->init_settings();
-		$this->description = '<div id="awx-apm-logos-in-content"></div>' . $this->get_option( 'description' );
+		$this->description = '<div id="awx-apm-logos-in-content"></div>' . (string) $this->get_option( 'description' );
 		if ( Util::getClientId() && Util::getApiKey() ) {
 			$this->form_fields = $this->get_form_fields();
 		}
-		$this->title      = $this->get_option( 'title' );
+		$this->title      = (string) $this->get_option( 'title' );
 		$this->logService = LogService::getInstance();
 		$this->tabTitle   = 'All Payment Methods';
 		$this->registerHooks();
 	}
 
 	public function registerHooks() {
+		if ( self::$hooksRegistered ) {
+			return;
+		}
+		self::$hooksRegistered = true;
 		add_filter( 'wc_airwallex_settings_nav_tabs', array( $this, 'adminNavTab' ), 15 );
 		add_action( 'wp_enqueue_scripts', array( $this, 'enqueueScriptsForApm' ) );
 		add_action( 'woocommerce_airwallex_settings_checkout_' . $this->id, array( $this, 'enqueueAdminScripts' ) );
@@ -101,7 +108,7 @@ class Main extends WC_Payment_Gateway {
 		);
 	}
 
-	public function getSettingsScriptData() {
+	public function getSettingsScriptData(): array {
 		return [
 			'nonce' => [
 				'getApmData' => wp_create_nonce('wc-airwallex-get-apm-data'),
@@ -115,97 +122,105 @@ class Main extends WC_Payment_Gateway {
 	public function getApmRedirectData() {
 		check_ajax_referer('wc-airwallex-get-apm-redirect-data', 'security');
 
-		$order = $this->getOrderFromRequest('Main::getApmRedirectData');
-		$orderId = $order->get_id();
-		$paymentIntentId = $order->get_meta(OrderService::META_KEY_INTENT_ID);
-		ClientFactory::forOrder( $order );
-		/** @var StructPaymentIntent $paymentIntent */
-		$paymentIntent = (new RetrievePaymentIntent())->setPaymentIntentId($paymentIntentId)->send();
-		$paymentIntentClientSecret = $paymentIntent->getClientSecret();
-		$airwallexCustomerId = $paymentIntent->getCustomerId();
-		$isSubscription = OrderService::getInstance()->containsSubscription( $order->get_id() );
+		try {
+			$order = $this->getOrderFromRequest('Main::getApmRedirectData');
+			$orderId = $order->get_id();
+			$paymentIntentId = $order->get_meta(OrderService::META_KEY_INTENT_ID);
+			ClientFactory::forOrder( $order );
+			/** @var StructPaymentIntent $paymentIntent */
+			$paymentIntent = (new RetrievePaymentIntent())->setPaymentIntentId($paymentIntentId)->send();
+			$paymentIntentClientSecret = $paymentIntent->getClientSecret();
+			$airwallexCustomerId = $paymentIntent->getCustomerId();
+			$isSubscription = OrderService::getInstance()->containsSubscription( $order->get_id() );
 
-		$airwallexMethods		 = $this->get_option( 'methods' );
-		$airwallexMerchantCountry = strtoupper( substr( $paymentIntentId, 4, 2 ) );
-		if ( $order->has_billing_address() ) {
-			$airwallexBillingAddress	 = array(
-					'city'		 => $order->get_billing_city(),
-					'country_code' => $order->get_billing_country(),
-					'postcode'	 => $order->get_billing_postcode(),
-					'state'		=> $order->get_billing_state() ? $order->get_billing_state() : $order->get_shipping_state(),
-					'street'	   => trim($order->get_billing_address_1() . ' ' . $order->get_billing_address_2()),
-			);
-			$airwallexBilling['billing'] = array(
-					'first_name'   => $order->get_billing_first_name(),
-					'last_name'	=> $order->get_billing_last_name(),
-					'email'		=> $order->get_billing_email(),
-					'phone_number' => $order->get_billing_phone(),
-			);
-			if ( ! empty( $airwallexBillingAddress['city'] ) && ! empty( $airwallexBillingAddress['country_code'] ) && ! empty( $airwallexBillingAddress['street'] ) ) {
-				$airwallexBilling['billing']['address'] = $airwallexBillingAddress;
+			$airwallexMethods		 = $this->get_option( 'methods' );
+			$airwallexMerchantCountry = strtoupper( substr( (string) $paymentIntentId, 4, 2 ) );
+			if ( $order->has_billing_address() ) {
+				$airwallexBillingAddress	 = array(
+						'city'		 => $order->get_billing_city(),
+						'country_code' => $order->get_billing_country(),
+						'postcode'	 => $order->get_billing_postcode(),
+						'state'		=> $order->get_billing_state() ? $order->get_billing_state() : $order->get_shipping_state(),
+						'street'	   => trim($order->get_billing_address_1() . ' ' . $order->get_billing_address_2()),
+				);
+				$airwallexBilling['billing'] = array(
+						'first_name'   => $order->get_billing_first_name(),
+						'last_name'	=> $order->get_billing_last_name(),
+						'email'		=> $order->get_billing_email(),
+						'phone_number' => $order->get_billing_phone(),
+				);
+				if ( ! empty( $airwallexBillingAddress['city'] ) && ! empty( $airwallexBillingAddress['country_code'] ) && ! empty( $airwallexBillingAddress['street'] ) ) {
+					$airwallexBilling['billing']['address'] = $airwallexBillingAddress;
+				}
 			}
-		}
 
-		$airwallexElementConfiguration = [
-			'intent_id' => $paymentIntentId,
-			'client_secret' => $paymentIntentClientSecret,
-			'currency' => $order->get_currency(),
-			'country_code' => $order->get_billing_country(),
-			'autoCapture' => true,
-			'applePayRequestOptions' => array(
-				'countryCode' => $airwallexMerchantCountry,
-			),
-			'googlePayRequestOptions' => array(
-				'countryCode' => $airwallexMerchantCountry,
-			),
-			'style' => array(
-				'variant' => 'bootstrap',
-				'popupWidth' => 400,
-				'popupHeight' => 549,
-				'base' => array(
-					'color' => 'black',
+			$airwallexElementConfiguration = [
+				'intent_id' => $paymentIntentId,
+				'client_secret' => $paymentIntentClientSecret,
+				'currency' => $order->get_currency(),
+				'country_code' => $order->get_billing_country(),
+				'autoCapture' => true,
+				'applePayRequestOptions' => array(
+					'countryCode' => $airwallexMerchantCountry,
 				),
-			),
-			'shopper_name' => $order->get_formatted_billing_full_name(),
-			'shopper_phone' => $order->get_billing_phone(),
-			'shopper_email' => $order->get_billing_email(),
-		]
-		+ ($airwallexCustomerId ? array(
-			'customer_id' => $airwallexCustomerId
-		) : array())
-		+ ($isSubscription ? array(
-			'payment_consent' => [
-				'merchant_trigger_reason' => 'scheduled',
-				'next_triggered_by' => 'merchant',
+				'googlePayRequestOptions' => array(
+					'countryCode' => $airwallexMerchantCountry,
+				),
+				'style' => array(
+					'variant' => 'bootstrap',
+					'popupWidth' => 400,
+					'popupHeight' => 549,
+					'base' => array(
+						'color' => 'black',
+					),
+				),
+				'shopper_name' => $order->get_formatted_billing_full_name(),
+				'shopper_phone' => $order->get_billing_phone(),
+				'shopper_email' => $order->get_billing_email(),
 			]
-		) : array())
-		+ (!empty($airwallexMethods) && is_array($airwallexMethods) ? array(
-			'methods' => $airwallexMethods,
-		) : array())
-		+ (isset($airwallexBilling) ? $airwallexBilling : array());
+			+ ($airwallexCustomerId ? array(
+				'customer_id' => $airwallexCustomerId
+			) : array())
+			+ ($isSubscription ? array(
+				'payment_consent' => [
+					'merchant_trigger_reason' => 'scheduled',
+					'next_triggered_by' => 'merchant',
+				]
+			) : array())
+			+ (!empty($airwallexMethods) && is_array($airwallexMethods) ? array(
+				'methods' => $airwallexMethods,
+			) : array())
+			+ (isset($airwallexBilling) ? $airwallexBilling : array());
 
-		$routing = RoutingRules::load();
-		if ( $routing->isEnabled() && RoutingRules::BASIS_CURRENCY === $routing->getBasis() ) {
-			$airwallexElementConfiguration['disableAutoCurrencyConversion'] = true;
+			$routing = RoutingRules::load();
+			if ( $routing->isEnabled() && RoutingRules::BASIS_CURRENCY === $routing->getBasis() ) {
+				$airwallexElementConfiguration['disableAutoCurrencyConversion'] = true;
+			}
+
+
+			$airwallexRedirectElScriptData = [
+					'elementType' => 'dropIn',
+					'elementOptions' => $airwallexElementConfiguration,
+					'containerId' => 'airwallex-drop-in',
+					'orderId' => $orderId,
+					'paymentIntentId' => $paymentIntentId,
+					'sessionId' => CheckoutFunnelLog::sessionIdFromOrder( $order ),
+			];
+			wp_send_json([
+					'success' => true,
+					'data' => $airwallexRedirectElScriptData,
+			]);
+		} catch ( Exception $e ) {
+			LogService::getInstance()->error( 'Failed to get APM redirect data.', LogService::exceptionMetadata( $e ), LogService::DROP_IN_ELEMENT_TYPE, RemoteLog::ON_PAYMENT_CREATION_ERROR );
+			wp_send_json([
+				'success' => false,
+				'message' => __( 'We were unable to load the payment form. Please return to checkout and try again.', 'airwallex-online-payments-gateway' ),
+			]);
 		}
-
-
-		$airwallexRedirectElScriptData = [
-				'elementType' => 'dropIn',
-				'elementOptions' => $airwallexElementConfiguration,
-				'containerId' => 'airwallex-drop-in',
-				'orderId' => $orderId,
-				'paymentIntentId' => $paymentIntentId,
-				'sessionId' => CheckoutFunnelLog::sessionIdFromOrder( $order ),
-		];
-		wp_send_json([
-				'success' => true,
-				'data' => $airwallexRedirectElScriptData,
-		]);
 	}
 
-	public function get_icon() {
-		return apply_filters( 'woocommerce_gateway_icon', '<div id="awx-apm-logos-classic"></div>', $this->id );
+	public function get_icon(): string {
+		return (string) apply_filters( 'woocommerce_gateway_icon', '<div id="awx-apm-logos-classic"></div>', $this->id );
 	}
 
 	public function getApmData() {
@@ -233,7 +248,7 @@ class Main extends WC_Payment_Gateway {
 		]);
 	}
 
-	public function getActivePaymentLogosArray() {
+	public function getActivePaymentLogosArray(): array {
 		$returnArray = array();
 		$logos       = $this->getPaymentLogos();
 		if ( $logos ) {
@@ -247,7 +262,7 @@ class Main extends WC_Payment_Gateway {
 		return $returnArray;
 	}
 
-	public function getPaymentMethods() {
+	public function getPaymentMethods(): array {
 		$methods = [];
 		$paymentMethodTypes = $this->getActivePaymentMethodTypeItems();
 		/** @var PaymentMethodType $paymentMethodType */
@@ -260,8 +275,8 @@ class Main extends WC_Payment_Gateway {
 		return $methods;
 	}
 
-	public function get_form_fields() {
-		return apply_filters( // phpcs:ignore
+	public function get_form_fields(): array {
+		return (array) apply_filters( // phpcs:ignore
 			'wc_airwallex_settings', // phpcs:ignore
 			array(
 				'enabled'     => array(
@@ -330,11 +345,11 @@ class Main extends WC_Payment_Gateway {
 		);
 	}
 
-	public function isShowOrderDetails() {
+	public function isShowOrderDetails(): bool {
 		return in_array( $this->get_option( 'order_details' ), array( true, 'yes' ), true );
 	}
 
-	public function process_payment( $order_id ) {
+	public function process_payment( $order_id ): array {
 		try {
 			$order = wc_get_order( $order_id );
 			if ( empty( $order ) ) {
@@ -372,14 +387,16 @@ class Main extends WC_Payment_Gateway {
 				)
 			);
 
-			WC()->session->set( 'airwallex_order', $order_id );
-			WC()->session->set( 'airwallex_payment_intent_id', $paymentIntent->getId() );
+			if ( function_exists( 'WC' ) && WC() && WC()->session ) {
+				WC()->session->set( 'airwallex_order', $order_id );
+				WC()->session->set( 'airwallex_payment_intent_id', $paymentIntent->getId() );
+			}
 			$order->update_meta_data( OrderService::META_KEY_INTENT_ID, $paymentIntent->getId() );
 			$order->save();
 
 			$redirectUrl = $this->get_payment_url( 'airwallex_payment_method_all' );
 			$redirectUrl .= ( strpos( $redirectUrl, '?' ) === false ) ? '?' : '&';
-			$redirectUrl .= 'order_id=' . $order_id . '&order_ref=' . rawurlencode( $order->get_order_key() );
+			$redirectUrl .= 'order_id=' . $order_id . '&order_ref=' . rawurlencode( (string) $order->get_order_key() );
 			// phpcs:ignore WordPress.Security.NonceVerification.Missing -- Called from WooCommerce process_payment(), which is gated by WC's checkout nonce; only checked for presence.
 			if ( isset( $_POST['woocommerce_pay'] ) ) {
 				$redirectUrl .= '&order_pay=1';
@@ -389,7 +406,12 @@ class Main extends WC_Payment_Gateway {
 				'redirect' => $redirectUrl,
 			];
 		} catch ( Exception $e ) {
-			$this->logService->error( __METHOD__ . ' - Drop in create intent failed', $e->getMessage(), LogService::CARD_ELEMENT_TYPE );
+			$this->logService->error(
+				'Drop-in payment intent creation failed.',
+				LogService::exceptionMetadata( $e, array( 'order_id' => $order_id ) ),
+				LogService::DROP_IN_ELEMENT_TYPE,
+				RemoteLog::ON_PAYMENT_CREATION_ERROR
+			);
 			throw new Exception( esc_html__( 'Airwallex payment error', 'airwallex-online-payments-gateway' ) );
 		}
 	}
@@ -436,7 +458,7 @@ class Main extends WC_Payment_Gateway {
 							<div style="width:120px; margin-right:10px; text-align:center;">
 								<label>
 									<div>
-										<img style="max-width:100%;" src="<?php echo esc_url( AIRWALLEX_PLUGIN_URL ) . '/assets/images/layout/' . esc_attr( $option_key ) . '.png'; ?>"/>
+										<img style="max-width:100%;" src="<?php echo esc_url( PluginHelper::getPluginUrl( 'assets/images/layout/' . $option_key . '.png' ) ); ?>"/>
 									</div>
 									<input
 											type="radio"
@@ -558,18 +580,24 @@ class Main extends WC_Payment_Gateway {
 			include_once AIRWALLEX_PLUGIN_PATH . '/html/drop-in-payment-shortcode.php';
 			return ob_get_clean();
 		} catch ( Exception $e ) {
-			$this->logService->error( __METHOD__ . ' - Drop in payment page redirect failed', $e->getMessage(), LogService::CARD_ELEMENT_TYPE );
+			$this->logService->error(
+				'Drop-in payment page redirect failed.',
+				LogService::exceptionMetadata( $e ),
+				LogService::DROP_IN_ELEMENT_TYPE,
+				RemoteLog::ON_PAYMENT_CREATION_ERROR
+			);
 			wc_add_notice( __( 'Airwallex payment error', 'airwallex-online-payments-gateway' ), 'error' );
 			wp_safe_redirect( wc_get_checkout_url() );
 			die;
 		}
 	}
 
-	public static function getMetaData() {
+	public static function getMetaData(): array {
 		$settings = self::getSettings();
+		$settings = is_array( $settings ) ? $settings : array();
 
 		$data = [
-			'enabled' => isset($settings['enabled']) ? $settings['enabled'] : 'no',
+			'enabled' => isset($settings['enabled']) ? (string) $settings['enabled'] : 'no',
 		];
 
 		return $data;

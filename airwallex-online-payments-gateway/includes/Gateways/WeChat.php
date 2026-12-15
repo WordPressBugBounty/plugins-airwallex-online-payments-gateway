@@ -5,6 +5,7 @@ namespace Airwallex\Gateways;
 use Airwallex\Account\ClientFactory;
 use Airwallex\Client\CardClient;
 use Airwallex\Services\CheckoutFunnelLog;
+use Airwallex\PayappsPlugin\CommonLibrary\Gateway\PluginService\Log as RemoteLog;
 use Airwallex\Services\LogService;
 use Airwallex\Gateways\Settings\AirwallexSettingsTrait;
 use Airwallex\Services\OrderService;
@@ -39,24 +40,29 @@ class WeChat extends WC_Payment_Gateway {
 		'refunds',
 	);
 	public $logService;
-	public static $instance;
+	public static ?self $instance = null;
+	private static bool $hooksRegistered = false;
 
 	public function __construct() {
 		$this->paymentMethodType = 'wechatpay';
 		$this->plugin_id = AIRWALLEX_PLUGIN_NAME;
 		$this->init_settings();
-		$this->description = $this->get_option( 'description' );
+		$this->description = (string) $this->get_option( 'description' );
 		if ( Util::getClientId() && Util::getApiKey() ) {
 			$this->method_description = __( 'Accept only WeChat Pay payments with your Airwallex account.', 'airwallex-online-payments-gateway' );
 			$this->form_fields        = $this->get_form_fields();
 		}
-		$this->title      = $this->get_option( 'title' );
+		$this->title      = (string) $this->get_option( 'title' );
 		$this->logService = LogService::getInstance();
 		$this->tabTitle   = 'WeChat Pay';
 		$this->registerHooks();
 	}
 
 	public function registerHooks() {
+		if ( self::$hooksRegistered ) {
+			return;
+		}
+		self::$hooksRegistered = true;
 		add_filter( 'wc_airwallex_settings_nav_tabs', array( $this, 'adminNavTab' ), 13 );
 		add_action( 'woocommerce_airwallex_settings_checkout_' . $this->id, array( $this, 'enqueueAdminScripts' ) );
 		add_action( 'woocommerce_update_options_payment_gateways_' . $this->id, array( $this, 'process_admin_options' ) );
@@ -69,8 +75,8 @@ class WeChat extends WC_Payment_Gateway {
 	public function enqueueAdminScripts() {
 	}
 
-	public function get_form_fields() {
-		return apply_filters( // phpcs:ignore
+	public function get_form_fields(): array {
+		return (array) apply_filters( // phpcs:ignore
 			'wc_airwallex_settings', // phpcs:ignore
 			array(
 				'enabled'     => array(
@@ -101,36 +107,44 @@ class WeChat extends WC_Payment_Gateway {
 	public function getWechatRedirectData() {
 		check_ajax_referer('wc-airwallex-get-wechat-redirect-data', 'security');
 
-		$order = $this->getOrderFromRequest('Main::getApmRedirectData');
-		$orderId = $order->get_id();
-		$paymentIntentId = $order->get_meta(OrderService::META_KEY_INTENT_ID);
-		ClientFactory::forOrder( $order );
-		/** @var StructPaymentIntent $paymentIntent */
-		$paymentIntent = (new RetrievePaymentIntent())->setPaymentIntentId($paymentIntentId)->send();
-		$paymentIntentClientSecret = $paymentIntent->getClientSecret();
+		try {
+			$order = $this->getOrderFromRequest('WeChat::getWechatRedirectData');
+			$orderId = $order->get_id();
+			$paymentIntentId = $order->get_meta(OrderService::META_KEY_INTENT_ID);
+			ClientFactory::forOrder( $order );
+			/** @var StructPaymentIntent $paymentIntent */
+			$paymentIntent = (new RetrievePaymentIntent())->setPaymentIntentId($paymentIntentId)->send();
+			$paymentIntentClientSecret = $paymentIntent->getClientSecret();
 
-		$airwallexElementConfiguration = [
-			'intent' => [
-				'id' => $paymentIntentId,
-				'client_secret' => $paymentIntentClientSecret
-			],
-		];
-		$airwallexRedirectElScriptData = [
-			'elementType' => 'wechat',
-			'elementOptions' => $airwallexElementConfiguration,
-			'containerId' => 'airwallex-wechat',
-			'orderId' => $orderId,
-			'paymentIntentId' => $paymentIntentId,
-			'sessionId' => CheckoutFunnelLog::sessionIdFromOrder( $order ),
-		];
+			$airwallexElementConfiguration = [
+				'intent' => [
+					'id' => $paymentIntentId,
+					'client_secret' => $paymentIntentClientSecret
+				],
+			];
+			$airwallexRedirectElScriptData = [
+				'elementType' => 'wechat',
+				'elementOptions' => $airwallexElementConfiguration,
+				'containerId' => 'airwallex-wechat',
+				'orderId' => $orderId,
+				'paymentIntentId' => $paymentIntentId,
+				'sessionId' => CheckoutFunnelLog::sessionIdFromOrder( $order ),
+			];
 
-		wp_send_json([
-			'success' => true,
-			'data' => $airwallexRedirectElScriptData,
-		]);
+			wp_send_json([
+				'success' => true,
+				'data' => $airwallexRedirectElScriptData,
+			]);
+		} catch ( Exception $e ) {
+			LogService::getInstance()->error( 'Failed to get WeChat redirect data.', LogService::exceptionMetadata( $e ), LogService::WECHAT_ELEMENT_TYPE, RemoteLog::ON_PAYMENT_CREATION_ERROR );
+			wp_send_json([
+				'success' => false,
+				'message' => __( 'We were unable to load the payment form. Please return to checkout and try again.', 'airwallex-online-payments-gateway' ),
+			]);
+		}
 	}
 
-	public function process_payment( $order_id ) {
+	public function process_payment( $order_id ): array {
 		try {
 			$order = wc_get_order( $order_id );
 			if ( empty( $order ) ) {
@@ -157,20 +171,27 @@ class WeChat extends WC_Payment_Gateway {
 				LogService::WECHAT_ELEMENT_TYPE
 			);
 
-			WC()->session->set( 'airwallex_order', $order_id );
-			WC()->session->set( 'airwallex_payment_intent_id', $paymentIntent->getId() );
+			if ( function_exists( 'WC' ) && WC() && WC()->session ) {
+				WC()->session->set( 'airwallex_order', $order_id );
+				WC()->session->set( 'airwallex_payment_intent_id', $paymentIntent->getId() );
+			}
 			$order->update_meta_data( OrderService::META_KEY_INTENT_ID, $paymentIntent->getId() );
 			$order->save();
 
 			$redirectUrl = $this->get_payment_url( 'airwallex_payment_method_wechat' );
 			$redirectUrl .= ( strpos( $redirectUrl, '?' ) === false ) ? '?' : '&';
-			$redirectUrl .= 'order_id=' . $order_id . '&order_ref=' . rawurlencode( $order->get_order_key() );
+			$redirectUrl .= 'order_id=' . $order_id . '&order_ref=' . rawurlencode( (string) $order->get_order_key() );
 			return [
 				'result'   => 'success',
 				'redirect' => $redirectUrl,
 			];
 		} catch ( Exception $e ) {
-			$this->logService->error( 'Drop in payment action failed', $e->getMessage(), LogService::CARD_ELEMENT_TYPE );
+			$this->logService->error(
+				'WeChat payment intent creation failed.',
+				LogService::exceptionMetadata( $e, array( 'order_id' => $order_id ) ),
+				LogService::WECHAT_ELEMENT_TYPE,
+				RemoteLog::ON_PAYMENT_CREATION_ERROR
+			);
 			throw new Exception( esc_html__( 'Airwallex payment error', 'airwallex-online-payments-gateway' ) );
 		}
 	}
@@ -218,18 +239,24 @@ class WeChat extends WC_Payment_Gateway {
 			include AIRWALLEX_PLUGIN_PATH . '/html/wechat-shortcode.php';
 			return ob_get_clean();
 		} catch ( Exception $e ) {
-			$this->logService->error(__METHOD__ . ' - WeChat payment page redirect failed', $e->getMessage(), LogService::WECHAT_ELEMENT_TYPE );
+			$this->logService->error(
+				'WeChat payment page redirect failed.',
+				LogService::exceptionMetadata( $e ),
+				LogService::WECHAT_ELEMENT_TYPE,
+				RemoteLog::ON_PAYMENT_CREATION_ERROR
+			);
 			wc_add_notice( __( 'Airwallex payment error', 'airwallex-online-payments-gateway' ), 'error' );
 			wp_safe_redirect( wc_get_checkout_url() );
 			die;
 		}
 	}
 
-	public static function getMetaData() {
+	public static function getMetaData(): array {
 		$settings = self::getSettings();
+		$settings = is_array( $settings ) ? $settings : array();
 
 		$data = [
-			'enabled' => isset($settings['enabled']) ? $settings['enabled'] : 'no',
+			'enabled' => isset($settings['enabled']) ? (string) $settings['enabled'] : 'no',
 		];
 
 		return $data;

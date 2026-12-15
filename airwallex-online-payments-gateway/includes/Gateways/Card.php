@@ -9,8 +9,10 @@ use Airwallex\PayappsPlugin\CommonLibrary\Struct\PaymentMethodType as StructPaym
 use Airwallex\PayappsPlugin\CommonLibrary\UseCase\PaymentConsent\All as AllPaymentConsents;
 use Airwallex\Gateways\Settings\AirwallexSettingsTrait;
 use Airwallex\Services\CheckoutFunnelLog;
+use Airwallex\PayappsPlugin\CommonLibrary\Gateway\PluginService\Log as RemoteLog;
 use Airwallex\Services\LogService;
 use Airwallex\Services\OrderService;
+use Airwallex\Services\PluginHelper;
 use Airwallex\Services\Util;
 use Airwallex\Account\AccountRepository;
 use Airwallex\Account\AccountRouter;
@@ -22,6 +24,7 @@ use WC_AJAX;
 use WC_HTTPS;
 use WC_Order;
 use WC_Payment_Gateway;
+use WC_Payment_Token;
 use WC_Payment_Token_CC;
 use WC_Payment_Tokens;
 use WC_Subscriptions_Cart;
@@ -49,13 +52,14 @@ class Card extends WC_Payment_Gateway {
 	const CARD_REFERRER_DATA_TYPE = 'woo_commerce_credit_card';
 	const PAYMENT_METHOD_TYPE_NAME = 'card';
 
-	protected static $instance = null;
+	protected static ?self $instance = null;
+	private static bool $hooksRegistered = false;
 
 	public $method_title = 'Airwallex - Cards';
 	public $method_description;
 	public $title       = 'Airwallex - Cards';
 	public $description = '';
-	public $icon        = AIRWALLEX_PLUGIN_URL . '/assets/images/airwallex_cc_icon.svg';
+	public $icon        = '';
 	public $id          = self::GATEWAY_ID;
 	public $plugin_id;
 	public $supports = array(
@@ -75,18 +79,21 @@ class Card extends WC_Payment_Gateway {
 	);
 	public $logService;
 
-	private $revokedConsentTokenIds = array();
+	private array $revokedConsentTokenIds = array();
 
 	public function __construct() {
 		$this->plugin_id = AIRWALLEX_PLUGIN_NAME;
+		$this->icon      = PluginHelper::getPluginUrl( 'assets/images/airwallex_cc_icon.svg' );
 		$this->init_settings();
-		$this->description = $this->get_option( 'description' ) ? $this->get_option( 'description' ) : ( $this->get_option( 'checkout_form_type' ) === 'inline' ? self::DESCRIPTION_PLACEHOLDER : '' );
+		$description       = (string) $this->get_option( 'description' );
+		$this->description = '' !== $description ? $description : ( 'inline' === (string) $this->get_option( 'checkout_form_type' ) ? self::DESCRIPTION_PLACEHOLDER : '' );
 		if ( Util::getClientId() && Util::getApiKey() ) {
 			$this->method_description = __( 'Accept only credit and debit card payments with your Airwallex account.', 'airwallex-online-payments-gateway' );
 			$this->form_fields        = $this->get_form_fields();
 		}
 
-		$this->title      = $this->get_option( 'title' ) ?: 'Card';
+		$title            = (string) $this->get_option( 'title' );
+		$this->title      = '' !== $title ? $title : 'Card';
 		$this->tabTitle   = 'Cards';
 		$this->logService = LogService::getInstance();
 
@@ -98,9 +105,9 @@ class Card extends WC_Payment_Gateway {
 		}
 	}
 
-	public function add_supported_gateways( $gateways ) {
+	public function add_supported_gateways( $gateways ): array {
 		return array_merge(
-			$gateways,
+			is_array( $gateways ) ? $gateways : array(),
 			[ self::GATEWAY_ID => FunnelKitUpsell::class ]
 		);
 	}
@@ -122,22 +129,21 @@ class Card extends WC_Payment_Gateway {
 		return $paymentMethodName;
 	}
 
-	public function has_fields()
-	{
+	public function has_fields(): bool {
 		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- WooCommerce-controlled query var on the change-payment-method page; only checked for presence.
 		if ( is_account_page() || !empty($_REQUEST['change_payment_method'] ) ) {
 			return true;
 		}
-		return parent::has_fields();
+		return (bool) parent::has_fields();
 	}
 
-	public function getCardData() {
+	public function getCardData(): void {
 		check_ajax_referer('wc-airwallex-get-card-data', 'security');
 		$this->bindPreviewAccount();
 		$logos = $this->getPaymentLogos();
 		$cardLogos = [];
 		foreach ($logos as $key => $logo) {
-			if (substr($key, 0, 5) === "card_") {
+			if (substr((string) $key, 0, 5) === 'card_') {
 				$cardLogos[$key] = $logo;
 			}
 		}
@@ -149,53 +155,62 @@ class Card extends WC_Payment_Gateway {
 		]);
 	}
 	
-	public function getCardRedirectData() {
+	public function getCardRedirectData(): void {
 		check_ajax_referer('wc-airwallex-get-card-redirect-data', 'security');
 
-		$autoCapture = $this->is_capture_immediately();
-		$order = $this->getOrderFromRequest('Main::getApmRedirectData');
-		$orderId = $order->get_id();
-		$paymentIntentId = $order->get_meta(OrderService::META_KEY_INTENT_ID);
-		ClientFactory::forOrder( $order );
-		/** @var StructPaymentIntent $paymentIntent */
-		$paymentIntent = (new RetrievePaymentIntent())->setPaymentIntentId($paymentIntentId)->send();
-		$paymentIntentClientSecret = $paymentIntent->getClientSecret();
-		$airwallexCustomerId = $paymentIntent->getCustomerId();
-		$isSubscription = OrderService::getInstance()->containsSubscription( $order->get_id() );
+		try {
+			$autoCapture = $this->is_capture_immediately();
+			$order = $this->getOrderFromRequest('Card::getCardRedirectData');
+			$orderId = (int) $order->get_id();
+			$paymentIntentId = (string) $order->get_meta(OrderService::META_KEY_INTENT_ID);
+			ClientFactory::forOrder( $order );
+			/** @var StructPaymentIntent $paymentIntent */
+			$paymentIntent = (new RetrievePaymentIntent())->setPaymentIntentId($paymentIntentId)->send();
+			$paymentIntentClientSecret = (string) $paymentIntent->getClientSecret();
+			$airwallexCustomerId = (string) $paymentIntent->getCustomerId();
+			$isSubscription = OrderService::getInstance()->containsSubscription( $orderId );
 
-		$airwallexElementConfiguration = [
-			'intent' => [
-				'id' => $paymentIntentId,
-				'client_secret' => $paymentIntentClientSecret
-			],
-			'style' => [
-				'popupWidth' => 400,
-				'popupHeight' => 549,
-			],
-			'autoCapture' => $autoCapture,
-        ] + ( $isSubscription ? [
-			'payment_consent' => [
-				'merchant_trigger_reason' => 'scheduled',
-				'next_triggered_by' => 'merchant',
-			],
-			'currency'             => $order->get_currency(),
-		] : [] ) + ( $airwallexCustomerId ? [ 'customer_id' => $airwallexCustomerId ] : [] );
-		$airwallexRedirectElScriptData = [
-			'elementType' => 'fullFeaturedCard',
-			'elementOptions' => $airwallexElementConfiguration,
-			'containerId' => 'airwallex-full-featured-card',
-			'orderId' => $orderId,
-			'paymentIntentId' => $paymentIntentId,
-			'sessionId' => CheckoutFunnelLog::sessionIdFromOrder( $order ),
-		];
+			$airwallexElementConfiguration = [
+				'intent' => [
+					'id' => $paymentIntentId,
+					'client_secret' => $paymentIntentClientSecret
+				],
+				'style' => [
+					'popupWidth' => 400,
+					'popupHeight' => 549,
+				],
+				'autoCapture' => $autoCapture,
+			] + ( $isSubscription ? [
+				'payment_consent' => [
+					'merchant_trigger_reason' => 'scheduled',
+					'next_triggered_by' => 'merchant',
+				],
+				'currency'             => (string) $order->get_currency(),
+			] : [] ) + ( '' !== $airwallexCustomerId ? [ 'customer_id' => $airwallexCustomerId ] : [] );
+			$airwallexRedirectElScriptData = [
+				'elementType' => 'fullFeaturedCard',
+				'elementOptions' => $airwallexElementConfiguration,
+				'containerId' => 'airwallex-full-featured-card',
+				'orderId' => $orderId,
+				'paymentIntentId' => $paymentIntentId,
+				'sessionId' => CheckoutFunnelLog::sessionIdFromOrder( $order ),
+			];
 
-		wp_send_json([
-			'success' => true,
-			'data' => $airwallexRedirectElScriptData,
-		]);
+			wp_send_json([
+				'success' => true,
+				'data' => $airwallexRedirectElScriptData,
+			]);
+		} catch ( Exception $e ) {
+			LogService::getInstance()->error( 'Failed to get card redirect data.', LogService::exceptionMetadata( $e ), LogService::CARD_ELEMENT_TYPE, RemoteLog::ON_PAYMENT_CREATION_ERROR );
+			wp_send_json([
+				'success' => false,
+				'message' => __( 'We were unable to load the payment form. Please return to checkout and try again.', 'airwallex-online-payments-gateway' ),
+			]);
+		}
 	}
 
-	public function getPaymentConsentIdsInDB($wpUserId) {
+	public function getPaymentConsentIdsInDB($wpUserId): array {
+		$wpUserId = (int) $wpUserId;
 		$consentIdsInDB = [];
 		$page = 1;
 		$maxPages = 100;
@@ -207,42 +222,48 @@ class Card extends WC_Payment_Gateway {
 				'page'       => $page,
 			]);
 
-			if (count($paymentConsentsInDB) === 0) {
+			if (!is_array($paymentConsentsInDB) || count($paymentConsentsInDB) === 0) {
 				break;
 			}
 			$page++;
 
 			foreach($paymentConsentsInDB as $paymentConsentInDB) {
-				$consentIdsInDB[$paymentConsentInDB->get_token()] = true;
+				$consentIdsInDB[(string) $paymentConsentInDB->get_token()] = true;
 			}
 		}
 		return $consentIdsInDB;
 	}
 
-	public function syncSaveCards($airwallexCustomerId, $wpUserId) {
+	public function syncSaveCards($airwallexCustomerId, $wpUserId): void {
+		$airwallexCustomerId = (string) $airwallexCustomerId;
 		$wpUserId = (int) $wpUserId;
-		if ( empty( $airwallexCustomerId ) || $wpUserId <= 0 ) {
+		if ( '' === $airwallexCustomerId || $wpUserId <= 0 ) {
 			return;
 		}
 		$verifiedPaymentConsentsInCloud = (new AllPaymentConsents())->setNextTriggeredBy('')->setCustomerId($airwallexCustomerId)->get();
+		if ( ! is_iterable( $verifiedPaymentConsentsInCloud ) ) {
+			return;
+		}
 		$consentIdsInDB = $this->getPaymentConsentIdsInDB($wpUserId);
 
 		foreach($verifiedPaymentConsentsInCloud as $verifiedPaymentConsentInCloud) {
-			$paymentMethodTypeInCloud = $verifiedPaymentConsentInCloud->getPaymentMethod()['type'] ?? '';
+			$paymentMethod = $verifiedPaymentConsentInCloud->getPaymentMethod();
+			$paymentMethodTypeInCloud = is_array($paymentMethod) && isset($paymentMethod['type']) ? (string) $paymentMethod['type'] : '';
 			if ($paymentMethodTypeInCloud !== 'card') {
 				continue;
 			}
-			if (empty($consentIdsInDB[$verifiedPaymentConsentInCloud->getId()])) {
+			$consentId = (string) $verifiedPaymentConsentInCloud->getId();
+			if ('' !== $consentId && empty($consentIdsInDB[$consentId])) {
 				$token = new WC_Payment_Token_CC();
 				$token->set_gateway_id(Card::GATEWAY_ID);
-				$token->set_token($verifiedPaymentConsentInCloud->getId());
+				$token->set_token($consentId);
 				$token->set_user_id($wpUserId);
-				$token->set_card_type($this->formatCardType($verifiedPaymentConsentInCloud->getCardBrand()));
-				$token->set_last4($verifiedPaymentConsentInCloud->getCardLast4());
-				$token->set_expiry_month($verifiedPaymentConsentInCloud->getCardExpiryMonth());
-				$token->set_expiry_year($verifiedPaymentConsentInCloud->getCardExpiryYear());
+				$token->set_card_type($this->formatCardType((string) $verifiedPaymentConsentInCloud->getCardBrand()));
+				$token->set_last4((string) $verifiedPaymentConsentInCloud->getCardLast4());
+				$token->set_expiry_month((string) $verifiedPaymentConsentInCloud->getCardExpiryMonth());
+				$token->set_expiry_year((string) $verifiedPaymentConsentInCloud->getCardExpiryYear());
 				$token->save();
-				self::saveAwxPaymentConsentDetail($verifiedPaymentConsentInCloud, $token->get_id());
+				self::saveAwxPaymentConsentDetail($verifiedPaymentConsentInCloud, (int) $token->get_id());
 			}
 		}
 	}
@@ -256,28 +277,30 @@ class Card extends WC_Payment_Gateway {
 	 *                                        tags the token with whichever account
 	 *                                        is globally active right now.
 	 */
-	public static function saveAwxPaymentConsentDetail($paymentConsent, $tokenId, $accountId = null) {
+	public static function saveAwxPaymentConsentDetail($paymentConsent, $tokenId, $accountId = null): void {
 		/** @var StructPaymentConsent $paymentConsent */
+		$paymentMethod = $paymentConsent->getPaymentMethod();
+		$cardMethod    = is_array( $paymentMethod ) && isset( $paymentMethod['card'] ) && is_array( $paymentMethod['card'] ) ? $paymentMethod['card'] : array();
 		$awxPaymentConsentDetail = [
-			'fingerprint' => $paymentConsent->getPaymentMethod()['card']['fingerprint'] ?? '',
-			'payment_method_id' => $paymentConsent->getPaymentMethod()['id'] ?? '',
-			'payment_consent_id' => $paymentConsent->getId(),
-			'number_type' => $paymentConsent->getPaymentMethod()['card']['number_type'] ?? '',
-			OrderService::META_KEY_AIRWALLEX_CUSTOMER_ID => $paymentConsent->getCustomerId(),
-			'next_triggered_by' => $paymentConsent->getNextTriggeredBy(),
+			'fingerprint' => isset( $cardMethod['fingerprint'] ) ? (string) $cardMethod['fingerprint'] : '',
+			'payment_method_id' => is_array( $paymentMethod ) && isset( $paymentMethod['id'] ) ? (string) $paymentMethod['id'] : '',
+			'payment_consent_id' => (string) $paymentConsent->getId(),
+			'number_type' => isset( $cardMethod['number_type'] ) ? (string) $cardMethod['number_type'] : '',
+			OrderService::META_KEY_AIRWALLEX_CUSTOMER_ID => (string) $paymentConsent->getCustomerId(),
+			'next_triggered_by' => (string) $paymentConsent->getNextTriggeredBy(),
 			ConnectedAccount::TOKEN_META_ACCOUNT_ID => null !== $accountId && '' !== $accountId
 				? (string) $accountId
 				: self::currentOwningAccountId(),
 		];
-		update_metadata('payment_token', $tokenId, self::TOKEN_META_KEY_CONSENT_DETAIL, $awxPaymentConsentDetail);
+		update_metadata('payment_token', (int) $tokenId, self::TOKEN_META_KEY_CONSENT_DETAIL, $awxPaymentConsentDetail);
 	}
 
-	protected static function currentOwningAccountId() {
+	protected static function currentOwningAccountId(): string {
 		$current = ClientFactory::current();
 		if ( $current instanceof ConnectedAccount && '' !== $current->getAccountId() ) {
 			return $current->getAccountId();
 		}
-		return Util::getAccountId();
+		return (string) Util::getAccountId();
 	}
 	protected function assertTokenBelongsToAccount( $paymentConsentDetail, $routedAccount ) {
 		if ( ! $routedAccount instanceof ConnectedAccount || '' === $routedAccount->getAccountId() ) {
@@ -303,37 +326,36 @@ class Card extends WC_Payment_Gateway {
 		}
 	}
 
-	public function add_payment_method() {
-		try {
-			if ( ! is_user_logged_in() ) {
-				throw new Exception( __( 'User must be logged in.', 'airwallex-online-payments-gateway' ) );
-			}
+	public function add_payment_method(): array {
+		if ( ! is_user_logged_in() ) {
+			wc_add_notice( __( 'User must be logged in.', 'airwallex-online-payments-gateway' ), 'error' );
+			return ['result' => 'error'];
+		}
 
+		try {
 			// There is no order here, so bind the same account the card form was
 			// rendered against before creating the customer and pulling consents.
 			$account             = $this->bindPreviewAccount();
 			$airwallexCustomerId = ( new OrderService() )->getAirwallexCustomerId( get_current_user_id(), $account );
-			$this->syncSaveCards($airwallexCustomerId, get_current_user_id());
+			$this->syncSaveCards((string) $airwallexCustomerId, get_current_user_id());
 
 			return array(
 				'result'   => 'success',
 				'redirect' => wc_get_account_endpoint_url( 'payment-methods' ),
 			);
 		} catch ( Exception $e ) {
-			$this->logService->error( __METHOD__, $e->getMessage() );
-			wc_add_notice( sprintf(
-				/* translators: Placeholder 1: Exception message. */
-				__( 'Error saving payment method. Reason: %s', 'airwallex-online-payments-gateway' ),
-				$e->getMessage() ), 'error' );
+			$this->logService->error( 'Failed to save payment method.', LogService::exceptionMetadata( $e ), LogService::CARD_ELEMENT_TYPE, RemoteLog::ON_SAVE_CARD_ERROR );
+			wc_add_notice( __( 'Unable to save payment method. Please try again.', 'airwallex-online-payments-gateway' ), 'error' );
 
 			return ['result' => 'error'];
 		}
 	}
 
-	public function registerHooks() {
-		static $isCardHooksRegistered = false;
-		if ($isCardHooksRegistered) return;
-		$isCardHooksRegistered = true;
+	public function registerHooks(): void {
+		if ( self::$hooksRegistered ) {
+			return;
+		}
+		self::$hooksRegistered = true;
 		add_filter( 'woocommerce_get_customer_payment_tokens', array( Card::class, 'filterTokens' ), 8, 3 );
 		add_filter( 'wc_airwallex_settings_nav_tabs', array( $this, 'adminNavTab' ), 11 );
 		add_action( 'woocommerce_airwallex_settings_checkout_' . $this->id, array( $this, 'enqueueAdminScripts' ) );
@@ -363,7 +385,7 @@ class Card extends WC_Payment_Gateway {
 	 * @return WC_Payment_Token[]
 	 */
 	public static function filterTokens( $tokens, $user_id, $gateway_id ) {
-		if ( empty( $tokens ) || empty( $user_id ) || ( function_exists( 'is_admin' ) && is_admin() && ! ( defined( 'DOING_AJAX' ) && DOING_AJAX ) ) ) {
+		if ( ! is_array( $tokens ) || empty( $tokens ) || empty( $user_id ) || ( function_exists( 'is_admin' ) && is_admin() && ! ( defined( 'DOING_AJAX' ) && DOING_AJAX ) ) ) {
 			return $tokens;
 		}
 		if ( is_string( $gateway_id ) && '' !== $gateway_id && Card::GATEWAY_ID !== $gateway_id ) {
@@ -373,7 +395,7 @@ class Card extends WC_Payment_Gateway {
 		if ( '' === $visibleAccountId ) {
 			return $tokens;
 		}
-		$defaultAccountId = (string) ( new AccountRepository() )->getDefaultAccountId();
+		$defaultAccountId = ( new AccountRepository() )->getDefaultAccountId();
 		foreach ( $tokens as $index => $token ) {
 			if ( ! is_object( $token ) || ! is_callable( array( $token, 'get_gateway_id' ) ) || Card::GATEWAY_ID !== $token->get_gateway_id() ) {
 				continue;
@@ -400,14 +422,14 @@ class Card extends WC_Payment_Gateway {
 	 *
 	 * @return string
 	 */
-	private static function visibleSavedCardAccountId() {
+	private static function visibleSavedCardAccountId(): string {
 		// getTokens() already filters by the countries posted with that request.
 		// Leave its list intact so a session-based account cannot remove them first.
 		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- routing flag, not form data.
-		if ( isset( $_REQUEST['wc-ajax'] ) && 'airwallex_get_tokens' === sanitize_key( wp_unslash( $_REQUEST['wc-ajax'] ) ) ) {
+		if ( isset( $_REQUEST['wc-ajax'] ) && is_string( $_REQUEST['wc-ajax'] ) && 'airwallex_get_tokens' === sanitize_key( wp_unslash( $_REQUEST['wc-ajax'] ) ) ) {
 			return '';
 		}
-		$onCheckout = ( function_exists( 'is_checkout' ) && is_checkout() )
+		$onCheckout = PluginHelper::isCheckoutPage()
 			|| ( function_exists( 'is_checkout_pay_page' ) && is_checkout_pay_page() );
 		$onPayPage  = function_exists( 'is_checkout_pay_page' ) && is_checkout_pay_page();
 		// The Checkout block paints every saved card once. The browser then shows
@@ -433,14 +455,14 @@ class Card extends WC_Payment_Gateway {
 	 *
 	 * @return bool
 	 */
-	private static function checkoutPageUsesBlocks() {
+	private static function checkoutPageUsesBlocks(): bool {
 		if ( ! class_exists( '\Automattic\WooCommerce\Blocks\Utils\CartCheckoutUtils' ) ) {
 			return false;
 		}
-		return \Automattic\WooCommerce\Blocks\Utils\CartCheckoutUtils::is_checkout_block_default();
+		return (bool) \Automattic\WooCommerce\Blocks\Utils\CartCheckoutUtils::is_checkout_block_default();
 	}
 
-	public function deletePaymentMethodAction() {
+	public function deletePaymentMethodAction(): void {
 		global $wp;
 
 		if ( isset( $wp->query_vars['delete-payment-method'] ) ) {
@@ -450,7 +472,7 @@ class Card extends WC_Payment_Gateway {
 			$token    = WC_Payment_Tokens::get( $token_id );
 
 			$currentUserId = get_current_user_id();
-			if ( is_null( $token ) || $currentUserId <= 0 || $currentUserId !== (int) $token->get_user_id( '' ) || ! isset( $_REQUEST['_wpnonce'] ) || false === wp_verify_nonce( wp_unslash( $_REQUEST['_wpnonce'] ), 'delete-payment-method-' . $token_id ) ) { // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
+			if ( ! is_object( $token ) || $currentUserId <= 0 || $currentUserId !== (int) $token->get_user_id( '' ) || ! isset( $_REQUEST['_wpnonce'] ) || ! is_string( $_REQUEST['_wpnonce'] ) || false === wp_verify_nonce( wp_unslash( $_REQUEST['_wpnonce'] ), 'delete-payment-method-' . $token_id ) ) { // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
 				wc_add_notice( __( 'Invalid payment method.', 'airwallex-online-payments-gateway' ), 'error' );
 				wp_safe_redirect( wc_get_account_endpoint_url( 'payment-methods' ) );
 				exit();
@@ -473,8 +495,8 @@ class Card extends WC_Payment_Gateway {
 		}
 	}
 
-	public function deletePaymentMethod($tokenId, $token) {
-		if ($token->get_gateway_id() !== Card::GATEWAY_ID) {
+	public function deletePaymentMethod($tokenId, $token): void {
+		if ( ! is_object( $token ) || ! is_callable( array( $token, 'get_gateway_id' ) ) || $token->get_gateway_id() !== Card::GATEWAY_ID ) {
 			return;
 		}
 
@@ -489,7 +511,7 @@ class Card extends WC_Payment_Gateway {
 	 * @param WC_Payment_Token $token
 	 * @return bool
 	 */
-	private function disableRemoteConsent( $token ) {
+	private function disableRemoteConsent( $token ): bool {
 		$tokenId = (int) $token->get_id();
 		if ( isset( $this->revokedConsentTokenIds[ $tokenId ] ) ) {
 			return true;
@@ -507,7 +529,12 @@ class Card extends WC_Payment_Gateway {
 			$this->revokedConsentTokenIds[ $tokenId ] = true;
 			return true;
 		} catch ( Exception $e ) {
-			LogService::getInstance()->error( $e->getMessage(), __METHOD__ );
+			LogService::getInstance()->error(
+				'Failed to disable saved payment consent.',
+				LogService::exceptionMetadata( $e ),
+				LogService::CARD_ELEMENT_TYPE,
+				RemoteLog::ON_SAVE_CARD_ERROR
+			);
 			return false;
 		}
 	}
@@ -516,7 +543,7 @@ class Card extends WC_Payment_Gateway {
 	 * @param WC_Payment_Token $token
 	 * @return ConnectedAccount|null
 	 */
-	private function accountForSavedToken( $token ) {
+	private function accountForSavedToken( $token ): ?ConnectedAccount {
 		$detail = $token->get_meta( self::TOKEN_META_KEY_CONSENT_DETAIL );
 		if ( ! is_array( $detail ) ) {
 			$detail = get_metadata( 'payment_token', $token->get_id(), self::TOKEN_META_KEY_CONSENT_DETAIL, true );
@@ -533,7 +560,7 @@ class Card extends WC_Payment_Gateway {
 	 * @param AccountRepository|null $repository
 	 * @return ConnectedAccount|null
 	 */
-	protected static function accountForTokenMeta( $consentDetail, $repository = null ) {
+	protected static function accountForTokenMeta( $consentDetail, ?AccountRepository $repository = null ): ?ConnectedAccount {
 		$repository = $repository instanceof AccountRepository ? $repository : new AccountRepository();
 
 		$accountId = '';
@@ -541,7 +568,7 @@ class Card extends WC_Payment_Gateway {
 			$accountId = (string) $consentDetail[ ConnectedAccount::TOKEN_META_ACCOUNT_ID ];
 		}
 		if ( '' === $accountId ) {
-			$accountId = (string) $repository->getDefaultAccountId();
+			$accountId = $repository->getDefaultAccountId();
 		}
 		if ( '' === $accountId ) {
 			return null;
@@ -549,7 +576,7 @@ class Card extends WC_Payment_Gateway {
 		return $repository->getByAccountId( $accountId );
 	}
 
-	public function getCustomerClientSecret() {
+	public function getCustomerClientSecret(): void {
 		check_ajax_referer( 'wc-airwallex-get-customer-client-secret', 'security' );
 
 		$id = get_current_user_id();
@@ -572,17 +599,27 @@ class Card extends WC_Payment_Gateway {
 			]);
 			return;
 		}
-		$orderService = new OrderService();
-		$customerId = $orderService->getAirwallexCustomerId( $id, $account );
-		$secretObj = (new GenerateClientSecret())
-			->setCustomerId($customerId)
-			->send();
+		try {
+			$orderService = new OrderService();
+			$customerId = $orderService->getAirwallexCustomerId( $id, $account );
+			$secretObj = (new GenerateClientSecret())
+				->setCustomerId($customerId)
+				->send();
 
-		wp_send_json([
-			'success' => true,
-			'customer_id' => $customerId,
-			'client_secret' => $secretObj->getClientSecret(),
-		]);
+			wp_send_json([
+				'success' => true,
+				'customer_id' => $customerId,
+				'client_secret' => $secretObj->getClientSecret(),
+			]);
+		} catch ( Exception $e ) {
+			LogService::getInstance()->error( 'Failed to get customer client secret.', LogService::exceptionMetadata( $e ), LogService::CARD_ELEMENT_TYPE, RemoteLog::ON_CUSTOMER_ERROR );
+			wp_send_json([
+				'success' => false,
+				'error' => [
+					'message' => __( 'Unable to initialize payment method. Please try again.', 'airwallex-online-payments-gateway' ),
+				],
+			]);
+		}
 	}
 
 	/**
@@ -603,7 +640,7 @@ class Card extends WC_Payment_Gateway {
 			return $this->bindPreviewAccount();
 		}
 		$order = wc_get_order( $orderId );
-		if ( ! $order || (int) $order->get_customer_id( '' ) !== (int) $userId ) {
+		if ( ! is_object( $order ) || ! is_callable( array( $order, 'get_customer_id' ) ) || (int) $order->get_customer_id( '' ) !== (int) $userId ) {
 			return false;
 		}
 		return $this->useAccountForSubscriptionOrder( $order );
@@ -616,7 +653,7 @@ class Card extends WC_Payment_Gateway {
 	 *
 	 * @param WC_Order $order
 	 */
-	private function useAccountForSubscriptionOrder( $order ) {
+	private function useAccountForSubscriptionOrder( $order ): ?ConnectedAccount {
 		$account = $this->accountForSubscriptionOrder( $order );
 		if ( ! $account instanceof ConnectedAccount || '' === $account->getAccountId() ) {
 			return null;
@@ -630,7 +667,7 @@ class Card extends WC_Payment_Gateway {
 	 * @param WC_Order $order
 	 * @return ConnectedAccount|null
 	 */
-	private function accountForSubscriptionOrder( $order ) {
+	private function accountForSubscriptionOrder( $order ): ?ConnectedAccount {
 		$stored = $this->storedSubscriptionAccount( $order );
 		if ( $stored instanceof ConnectedAccount ) {
 			return $stored;
@@ -642,7 +679,7 @@ class Card extends WC_Payment_Gateway {
 	 * @param WC_Order $order
 	 * @return ConnectedAccount|null
 	 */
-	private function storedSubscriptionAccount( $order ) {
+	private function storedSubscriptionAccount( $order ): ?ConnectedAccount {
 		$repository = new AccountRepository();
 		foreach ( $this->subscriptionAccountOrders( $order ) as $candidate ) {
 			$storedId = (string) $candidate->get_meta( ConnectedAccount::ORDER_META_ACCOUNT_ID );
@@ -661,7 +698,7 @@ class Card extends WC_Payment_Gateway {
 	 * @param WC_Order $order
 	 * @return WC_Order[]
 	 */
-	private function subscriptionAccountOrders( $order ) {
+	private function subscriptionAccountOrders( $order ): array {
 		$orders = array( $order );
 		if ( function_exists( 'wcs_is_subscription' ) && wcs_is_subscription( $order ) && is_callable( array( $order, 'get_parent_id' ) ) ) {
 			$parent = wc_get_order( $order->get_parent_id() );
@@ -676,7 +713,7 @@ class Card extends WC_Payment_Gateway {
 	 * @param WC_Order $order
 	 * @param string   $accountId
 	 */
-	private function rememberSubscriptionAccount( $order, $accountId ) {
+	private function rememberSubscriptionAccount( $order, string $accountId ): void {
 		foreach ( $this->subscriptionAccountOrders( $order ) as $candidate ) {
 			if ( '' !== (string) $candidate->get_meta( ConnectedAccount::ORDER_META_ACCOUNT_ID ) ) {
 				continue;
@@ -686,7 +723,7 @@ class Card extends WC_Payment_Gateway {
 		}
 	}
 
-	public function enqueueScriptsForEmbeddedCard() {
+	public function enqueueScriptsForEmbeddedCard(): void {
 		if ( ! $this->isCheckoutContextPage() ) {
 			return;
 		}
@@ -694,27 +731,26 @@ class Card extends WC_Payment_Gateway {
 		wp_enqueue_script( 'airwallex-card-js' );
 		wp_enqueue_style( 'airwallex-css' );
 
-		$currency = get_woocommerce_currency();
+		$currency = (string) get_woocommerce_currency();
 		$changePaymentMethodOrderId = 0;
 		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- WooCommerce Subscriptions sets this to the subscription id on the change-payment-method page.
-		if ( ! empty( $_GET['change_payment_method'] ) ) {
+		if ( ! empty( $_GET['change_payment_method'] ) && is_string( $_GET['change_payment_method'] ) ) {
 			// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Same query var as above; only the integer id is kept.
 			$changePaymentMethodOrderId = absint( wp_unslash( $_GET['change_payment_method'] ) );
 		}
-		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- WooCommerce-controlled query var on the order-pay endpoint; value is compared against a known literal.
-		if ( isset( $_GET['pay_for_order'] ) && 'true' === $_GET['pay_for_order'] ) {
-			global $wp;
-			$order_id = (int) $wp->query_vars['order-pay'];
-			if ($order = wc_get_order( $order_id ) ) {
-				$currency = $order->get_currency();
+		$orderPayOrder = \Airwallex\Main::getInstance()->authorizedOrderPayOrder();
+		if ( $orderPayOrder ) {
+			$order = $orderPayOrder['order'];
+			if ( is_callable( array( $order, 'get_currency' ) ) ) {
+				$currency = (string) $order->get_currency();
 			}
 			if ( $changePaymentMethodOrderId < 1 ) {
-				$changePaymentMethodOrderId = $order_id;
+				$changePaymentMethodOrderId = $orderPayOrder['order_id'];
 			}
 		}
 
 		$cardScriptData = [
- 			'autoCapture' => $this->is_capture_immediately() ? 'true' : 'false',
+			'autoCapture' => $this->is_capture_immediately(),
 			'getCustomerClientSecretAjaxUrl' => WC_AJAX::get_endpoint('airwallex_get_customer_client_secret'),
 			'getCustomerClientSecretNonce' => wp_create_nonce( 'wc-airwallex-get-customer-client-secret' ),
 			'changePaymentMethodOrderId' => $changePaymentMethodOrderId,
@@ -725,6 +761,7 @@ class Card extends WC_Payment_Gateway {
 			'isAccountPage' => is_account_page(),
 			/* translators: %s: detailed error message returned from the payment provider. */
 			'errorMessage' => __( 'An error has occurred. Please check your payment details (%s)', 'airwallex-online-payments-gateway' ),
+			'consentErrorMessage' => __( 'Unable to initialize payment method. Please try again.', 'airwallex-online-payments-gateway' ),
 			'incompleteMessage' => __( 'Your credit card details are incomplete', 'airwallex-online-payments-gateway' ),
 			'resourceAlreadyExistsMessage' => __( 'This payment method has already been saved. Please use a different payment method.', 'airwallex-online-payments-gateway' ),
 			'CVC' => __( 'CVC', 'airwallex-online-payments-gateway' ),
@@ -739,25 +776,25 @@ class Card extends WC_Payment_Gateway {
 		wp_add_inline_script( 'airwallex-card-js', 'var awxEmbeddedCardData=' . wp_json_encode($cardScriptData), 'before' );
 	}
 
-	public function enqueueScriptForRedirectCard() {
+	public function enqueueScriptForRedirectCard(): void {
 		wp_enqueue_script( 'airwallex-redirect-js' );
 	}
 
-	public function enqueueAdminScripts() {
+	public function enqueueAdminScripts(): void {
 	}
 
-	public function containsSubscription() {
+	public function containsSubscription(): bool {
 		if (class_exists('WC_Subscriptions_Cart')) {
-			return WC_Subscriptions_Cart::cart_contains_subscription();
+			return (bool) WC_Subscriptions_Cart::cart_contains_subscription();
 		}
 		return false;
 	}
 
-	public function get_icon() {
-		return apply_filters( 'woocommerce_gateway_icon', '<div id="awx-card-logos-classic"></div>', $this->id );
+	public function get_icon(): string {
+		return (string) apply_filters( 'woocommerce_gateway_icon', '<div id="awx-card-logos-classic"></div>', $this->id );
 	}
 
-	public function containsAutoshipSubscription() {
+	public function containsAutoshipSubscription(): bool {
 		return function_exists('autoship_cart_has_valid_autoship_items') && autoship_cart_has_valid_autoship_items();
 	}
 
@@ -766,13 +803,13 @@ class Card extends WC_Payment_Gateway {
 	 *
 	 * @return bool
 	 */
-	public function is_funnelkit_active() {
+	public function is_funnelkit_active(): bool {
 		return class_exists('WFOCU_Gateway');
 	}
 
-	public function payment_fields() {
+	public function payment_fields(): void {
 		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- WooCommerce-controlled query var on the change-payment-method page; only checked for presence.
-		if ( $this->get_option( 'checkout_form_type' ) !== 'inline' && ! is_account_page() && empty($_REQUEST['change_payment_method'])) {
+		if ( (string) $this->get_option( 'checkout_form_type' ) !== 'inline' && ! is_account_page() && empty($_REQUEST['change_payment_method'])) {
 			parent::payment_fields();
 			return;
 		}
@@ -831,7 +868,7 @@ class Card extends WC_Payment_Gateway {
 
 		$spinnerHtml = $isLoggedIn && $isSaveCardEnabled && ! is_account_page() ? '<div class="wc-awx-checkbox-spinner" style="display: block;"></div>' : '';
 		$showAirwallexContainer = $isLoggedIn && $isSaveCardEnabled && ! is_account_page() ? 'none' : 'block';
-		echo wp_kses_post( '<p>' . $this->description . '</p>' );
+		echo wp_kses_post( '<p>' . (string) $this->description . '</p>' );
 		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- WooCommerce-controlled query var; only checked for presence.
 		$managePaymentMethod = ( is_account_page() || ! empty($_REQUEST['change_payment_method']) ) ? 'manage-payment-method' : '';
 
@@ -873,9 +910,9 @@ class Card extends WC_Payment_Gateway {
 		echo wp_kses_post( $spinnerHtml );
 	}
 
-	public function get_form_fields() {
+	public function get_form_fields(): array {
 		$isEmbeddedFieldsAllowed = ( defined( 'WC_VERSION' ) && version_compare( WC_VERSION, '5.2.0', '>=' ) );
-		return apply_filters( // phpcs:ignore
+		return (array) apply_filters( // phpcs:ignore
 			'wc_airwallex_settings', // phpcs:ignore
 			array(
 				'enabled'                      => array(
@@ -939,7 +976,7 @@ class Card extends WC_Payment_Gateway {
 		);
 	}
 
-	public function change_subscription_payment_method( $order ) {
+	public function change_subscription_payment_method( $order ): array {
 		$currentUserId = get_current_user_id();
 		$userId = (int) $order->get_customer_id( '' );
 		if ( $currentUserId <= 0 || $currentUserId !== $userId ) {
@@ -954,9 +991,9 @@ class Card extends WC_Payment_Gateway {
 			throw new Exception( esc_html__( 'You are not allowed to change payment method for this order.', 'airwallex-online-payments-gateway' ) );
 		}
 		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Called from process_payment(), which is gated by WooCommerce's own checkout nonce.
-		$submittedCustomerId = isset( $_REQUEST['awx_customer_id'] ) ? sanitize_text_field( wp_unslash( $_REQUEST['awx_customer_id'] ) ) : '';
+		$submittedCustomerId = isset( $_REQUEST['awx_customer_id'] ) && is_string( $_REQUEST['awx_customer_id'] ) ? sanitize_text_field( wp_unslash( $_REQUEST['awx_customer_id'] ) ) : '';
 		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Called from process_payment(), which is gated by WooCommerce's own checkout nonce.
-		$consentId = isset( $_REQUEST['awx_consent_id'] ) ? sanitize_text_field( wp_unslash( $_REQUEST['awx_consent_id'] ) ) : '';
+		$consentId = isset( $_REQUEST['awx_consent_id'] ) && is_string( $_REQUEST['awx_consent_id'] ) ? sanitize_text_field( wp_unslash( $_REQUEST['awx_consent_id'] ) ) : '';
 		if ( '' === $submittedCustomerId ) {
 			throw new Exception( esc_html__( 'Customer ID is required.', 'airwallex-online-payments-gateway' ) );
 		}
@@ -973,7 +1010,7 @@ class Card extends WC_Payment_Gateway {
 			throw new Exception( esc_html__( 'Invalid Airwallex Payment Consent.', 'airwallex-online-payments-gateway' ) );
 		}
 		$consentCustomerId = (string) $paymentConsent->getCustomerId();
-		$currentCustomerId = (string) $this->getAirwallexCustomerIdForUser( $currentUserId, $account );
+		$currentCustomerId = $this->getAirwallexCustomerIdForUser( $currentUserId, $account );
 		if ( '' === $consentCustomerId || $consentCustomerId !== $currentCustomerId || $submittedCustomerId !== $currentCustomerId ) {
 			$this->logService->debug( 'Payment consent does not belong to the current user.', array( 'orderId' => $order->get_id() ) );
 			throw new Exception( esc_html__( "This payment consent doesn't belong to the current user.", 'airwallex-online-payments-gateway' ) );
@@ -990,7 +1027,7 @@ class Card extends WC_Payment_Gateway {
 	 * @return StructPaymentConsent
 	 */
 	protected function retrievePaymentConsent( $consentId ) {
-		return ( new RetrievePaymentConsent() )->setPaymentConsentId( $consentId )->send();
+		return ( new RetrievePaymentConsent() )->setPaymentConsentId( (string) $consentId )->send();
 	}
 
 	/**
@@ -998,16 +1035,16 @@ class Card extends WC_Payment_Gateway {
 	 * @param ConnectedAccount|null $account
 	 * @return string
 	 */
-	protected function getAirwallexCustomerIdForUser( $userId, $account = null ) {
-		return ( new OrderService() )->getAirwallexCustomerId( $userId, $account );
+	protected function getAirwallexCustomerIdForUser( $userId, ?ConnectedAccount $account = null ): string {
+		return (string) ( new OrderService() )->getAirwallexCustomerId( $userId, $account );
 	}
 
-	public function process_payment( $order_id ) {
+	public function process_payment( $order_id ): array {
 		try {
 			$order   = wc_get_order( $order_id );
 			if ( empty( $order ) ) {
 				$this->logService->debug( __METHOD__ . ' - can not find order', array( 'orderId' => $order_id ) );
-				throw new Exception( 'Airwallex payment error: can not find order', 'airwallex-online-payments-gateway' );
+				throw new Exception( esc_html__( 'Airwallex payment error: can not find order', 'airwallex-online-payments-gateway' ) );
 			}
 
 			// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Called from WooCommerce process_payment(), which is gated by WC's own checkout nonce; value is compared against a known literal.
@@ -1039,7 +1076,7 @@ class Card extends WC_Payment_Gateway {
 			$paymentMethodId = '';
 			if ($tokenIdFromRequest) {
 				$token = WC_Payment_Tokens::get( $tokenIdFromRequest );
-				if ( ! $token instanceof \WC_Payment_Token ) {
+				if ( ! $token instanceof WC_Payment_Token ) {
 					throw new Exception( __( 'Invalid saved payment method.', 'airwallex-online-payments-gateway' ) );
 				}
 				if ( $currentUserId <= 0 || ! $orderUserMatches || (int) $token->get_user_id( '' ) !== $currentUserId ) {
@@ -1047,7 +1084,7 @@ class Card extends WC_Payment_Gateway {
 				}
 				$paymentConsentDetail = get_metadata('payment_token', $token->get_id(), self::TOKEN_META_KEY_CONSENT_DETAIL, true);
 				$this->assertTokenBelongsToAccount( $paymentConsentDetail, $routedAccount );
-				if (empty($paymentConsentDetail)) {
+				if ( ! is_array( $paymentConsentDetail ) || empty( $paymentConsentDetail ) ) {
 					/** @var StructPaymentConsent $paymentConsent */
 					$paymentConsent = (new RetrievePaymentConsent())->setPaymentConsentId($token->get_token() )->send();
 					self::saveAwxPaymentConsentDetail(
@@ -1055,11 +1092,12 @@ class Card extends WC_Payment_Gateway {
 						$token->get_id(),
 						$routedAccount instanceof ConnectedAccount ? $routedAccount->getAccountId() : null
 					);
-					$paymentMethodId = $paymentConsent->getPaymentMethod()['id'];
-					$airwallexCustomerId = $paymentConsent->getCustomerId();
+					$paymentMethod = $paymentConsent->getPaymentMethod();
+					$paymentMethodId = is_array( $paymentMethod ) && isset( $paymentMethod['id'] ) ? (string) $paymentMethod['id'] : '';
+					$airwallexCustomerId = (string) $paymentConsent->getCustomerId();
 				} else {
-					$paymentMethodId = $paymentConsentDetail['payment_method_id'] ?? '';
-					$airwallexCustomerId = $paymentConsentDetail[OrderService::META_KEY_AIRWALLEX_CUSTOMER_ID] ?? '';
+					$paymentMethodId = isset( $paymentConsentDetail['payment_method_id'] ) ? (string) $paymentConsentDetail['payment_method_id'] : '';
+					$airwallexCustomerId = isset( $paymentConsentDetail[OrderService::META_KEY_AIRWALLEX_CUSTOMER_ID] ) ? (string) $paymentConsentDetail[OrderService::META_KEY_AIRWALLEX_CUSTOMER_ID] : '';
 				}
 			} else if ( $currentUserId > 0 && $orderUserMatches && ( $containsSubscription || is_user_logged_in() || $this->containsAutoshipSubscription() ) ) {
 				// Both WooCommerce Subscriptions and Autoship Cloud disable guest
@@ -1088,8 +1126,10 @@ class Card extends WC_Payment_Gateway {
 				LogService::CARD_ELEMENT_TYPE
 			);
 
-			WC()->session->set( 'airwallex_order', $order_id );
-			WC()->session->set( 'airwallex_payment_intent_id', $paymentIntent->getId() );
+			if ( function_exists( 'WC' ) && WC() && WC()->session ) {
+				WC()->session->set( 'airwallex_order', $order_id );
+				WC()->session->set( 'airwallex_payment_intent_id', $paymentIntent->getId() );
+			}
 			$order->update_meta_data( OrderService::META_KEY_INTENT_ID, $paymentIntent->getId() );
 			$order->save();
 
@@ -1098,17 +1138,17 @@ class Card extends WC_Payment_Gateway {
 			if ( 'redirect' === $this->get_option( 'checkout_form_type' ) && ! $tokenIdFromRequest ) {
 				$redirectUrl = $this->get_payment_url( 'airwallex_payment_method_card' );
 				$redirectUrl .= ( strpos( $redirectUrl, '?' ) === false ) ? '?' : '&';
-				$redirectUrl .= 'order_id=' . $order_id . '&order_ref=' . rawurlencode( $order->get_order_key() );
+				$redirectUrl .= 'order_id=' . $order_id . '&order_ref=' . rawurlencode( (string) $order->get_order_key() );
 				$result['redirect'] = $redirectUrl;
 			} else {
 				$result += [
 					'paymentIntent' => $paymentIntent->getId(),
 					'orderId'       => $order_id,
-					'orderKey'      => $order->get_order_key(),
+					'orderKey'      => (string) $order->get_order_key(),
 					'createConsent' => ! empty( $airwallexCustomerId ) && $containsSubscription,
 					'customerId'    => ! empty( $airwallexCustomerId ) ? $airwallexCustomerId : '',
-					'currency'      => $order->get_currency( '' ),
-					'clientSecret'  => $paymentIntent->getClientSecret(),
+					'currency'      => (string) $order->get_currency( '' ),
+					'clientSecret'  => (string) $paymentIntent->getClientSecret(),
 				];
 				if ($tokenIdFromRequest) {
 					$result['paymentMethodId'] = $paymentMethodId;
@@ -1119,7 +1159,12 @@ class Card extends WC_Payment_Gateway {
 
 			return $result;
 		} catch ( Exception $e ) {
-			$this->logService->error( __METHOD__ . ' - card payment create intent failed.', $e->getMessage(), LogService::CARD_ELEMENT_TYPE );
+			$this->logService->error(
+				'Card payment intent creation failed.',
+				LogService::exceptionMetadata( $e, array( 'order_id' => $order_id ) ),
+				LogService::CARD_ELEMENT_TYPE,
+				RemoteLog::ON_PAYMENT_CREATION_ERROR
+			);
 			$savedCardMismatch = __( 'Please choose another payment method or enter a new card.', 'airwallex-online-payments-gateway' );
 			if ( $e->getMessage() === esc_html( $savedCardMismatch ) ) {
 				throw new Exception( esc_html( $savedCardMismatch ) );
@@ -1135,10 +1180,10 @@ class Card extends WC_Payment_Gateway {
 	 * @param float $amount
 	 * @throws Exception
 	 */
-	public function capture( WC_Order $order, $amount = null ) {
-		$paymentIntentId = $order->get_transaction_id();
-		if ( empty( $paymentIntentId ) ) {
-			throw new Exception( 'No Airwallex payment intent found for this order: ' . esc_html( $order->get_id() ) );
+	public function capture( WC_Order $order, $amount = null ): void {
+		$paymentIntentId = (string) $order->get_transaction_id();
+		if ( '' === $paymentIntentId ) {
+			throw new Exception( 'No Airwallex payment intent found for this order: ' . esc_html( (string) $order->get_id() ) );
 		}
 		// Account stored on the order. An order with no marker uses the current default.
 		ClientFactory::forOrder( $order );
@@ -1154,22 +1199,49 @@ class Card extends WC_Payment_Gateway {
 				$this->logService->debug( 'capture successful: ' . $paymentIntentId );
 				$order->add_order_note( 'Airwallex payment capture success' );
 			} else {
-				$this->logService->error( 'capture failed: ' . $paymentIntentId );
+				$this->logService->error(
+					'Card payment capture did not complete.',
+					array(
+						'payment_intent_id' => $paymentIntentId,
+						'order_id'          => $order->get_id(),
+						'status'            => $paymentIntentAfterCapture->getStatus(),
+						'error_code'        => RemoteLog::ERROR_CODE_UNEXPECTED_STATUS,
+					),
+					LogService::CARD_ELEMENT_TYPE,
+					RemoteLog::ON_PAYMENT_CAPTURE_ERROR
+				);
 				$order->add_order_note( 'Airwallex payment failed capture' );
 			}
 		} catch ( Exception $e ) {
-			$this->logService->error( 'capture failed', $e->getMessage() );
+			$this->logService->error(
+				'Card payment capture failed.',
+				LogService::exceptionMetadata(
+					$e,
+					array(
+						'payment_intent_id' => $paymentIntentId,
+						'order_id'          => $order->get_id(),
+					)
+				),
+				LogService::CARD_ELEMENT_TYPE,
+				RemoteLog::ON_PAYMENT_CAPTURE_ERROR
+			);
 			$order->add_order_note( 'Airwallex payment failed capture: ' . $e->getMessage() );
 			throw new Exception( esc_html( 'Airwallex capture error: ' . $e->getMessage() ) );
 		}
 	}
 
-	public function is_captured( $order ) {
-		$paymentIntentId = $order->get_transaction_id();
+	public function is_captured( $order ): bool {
+		$paymentIntentId = (string) $order->get_transaction_id();
+		if ( '' === $paymentIntentId ) {
+			$paymentIntentId = (string) $order->get_meta( OrderService::META_KEY_INTENT_ID );
+		}
+		if ( '' === $paymentIntentId ) {
+			return false;
+		}
 		ClientFactory::forOrder( $order );
 		/** @var StructPaymentIntent $paymentIntent */
 		$paymentIntent = (new RetrievePaymentIntent())->setPaymentIntentId($paymentIntentId)->send();
-		return $paymentIntent->isCaptured();
+		return (bool) $paymentIntent->isCaptured();
 	}
 
 	/**
@@ -1177,7 +1249,7 @@ class Card extends WC_Payment_Gateway {
 	 *
 	 * @return bool
 	 */
-	public function is_capture_immediately() {
+	public function is_capture_immediately(): bool {
 		return in_array( $this->get_option( 'capture_immediately' ), array( true, 'yes' ), true );
 	}
 
@@ -1186,7 +1258,7 @@ class Card extends WC_Payment_Gateway {
 	 *
 	 * @return bool
 	 */
-	public function is_save_card_enabled() {
+	public function is_save_card_enabled(): bool {
 		return in_array( $this->get_option( 'save_card_enabled' ), array( true, 'yes' ), true );
 	}
 
@@ -1195,13 +1267,13 @@ class Card extends WC_Payment_Gateway {
 	 *
 	 * @return bool
 	 */
-	public function is_skip_cvc_enabled() {
+	public function is_skip_cvc_enabled(): bool {
 		return in_array( $this->get_option( 'skip_cvc_enabled' ), array( true, 'yes' ), true );
 	}
 
 	public function output( $attrs ) {
 		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Shortcode landing page reached via redirect; order_id is only checked for presence and validated through getOrderFromRequest() below.
-		if ( is_admin() || empty( WC()->session ) || empty($_GET['order_id']) ) {
+		if ( is_admin() || ! function_exists( 'WC' ) || ! WC() || empty( WC()->session ) || empty($_GET['order_id']) ) {
 			$this->logService->debug( 'Update card payment shortcode.', array(), LogService::CARD_ELEMENT_TYPE );
 			return;
 		}
@@ -1217,13 +1289,13 @@ class Card extends WC_Payment_Gateway {
 
 		try {
 			$order = $this->getOrderFromRequest('Card::output');
-			$orderId = $order->get_id();
-			$paymentIntentId = $order->get_meta(OrderService::META_KEY_INTENT_ID);
+			$orderId = (int) $order->get_id();
+			$paymentIntentId = (string) $order->get_meta(OrderService::META_KEY_INTENT_ID);
 			ClientFactory::forOrder( $order );
 			/** @var StructPaymentIntent $paymentIntent */
 			$paymentIntent = (new RetrievePaymentIntent())->setPaymentIntentId($paymentIntentId)->send();
-			$paymentIntentClientSecret = $paymentIntent->getClientSecret();
-			$airwallexCustomerId       = $paymentIntent->getCustomerId();
+			$paymentIntentClientSecret = (string) $paymentIntent->getClientSecret();
+			$airwallexCustomerId       = (string) $paymentIntent->getCustomerId();
 			$confirmationUrl           = $this->get_payment_confirmation_url($orderId, $paymentIntentId);
 			$isSandbox                 = $this->is_sandbox();
 			$autoCapture = $this->is_capture_immediately();
@@ -1245,32 +1317,39 @@ class Card extends WC_Payment_Gateway {
 			include AIRWALLEX_PLUGIN_PATH . '/html/card-payment-shortcode.php';
 			return ob_get_clean();
 		} catch ( Exception $e ) {
-			$this->logService->error( __METHOD__ . ' - Card payment action failed', $e->getMessage(), LogService::CARD_ELEMENT_TYPE );
+			$this->logService->error(
+				'Card payment page render failed.',
+				LogService::exceptionMetadata( $e ),
+				LogService::CARD_ELEMENT_TYPE,
+				RemoteLog::ON_PAYMENT_CREATION_ERROR
+			);
 			wc_add_notice( __( 'Airwallex payment error', 'airwallex-online-payments-gateway' ), 'error' );
 			wp_safe_redirect( wc_get_checkout_url() );
 			die;
 		}
 	}
 
-	public static function getMetaData() {
+	public static function getMetaData(): array {
 		$settings = self::getSettings();
+		$settings = is_array( $settings ) ? $settings : array();
 
 		$data = [
-			'enabled' => isset($settings['enabled']) ? $settings['enabled'] : 'no',
-			'checkout_form_type' => isset($settings['checkout_form_type']) ? $settings['checkout_form_type'] : '',
+			'enabled' => isset($settings['enabled']) ? (string) $settings['enabled'] : 'no',
+			'checkout_form_type' => isset($settings['checkout_form_type']) ? (string) $settings['checkout_form_type'] : '',
 		];
 
 		return $data;
 	}
 
-	public static function getDescriptorSetting() {
+	public static function getDescriptorSetting(): string {
 		$settings = self::getSettings();
+		$settings = is_array( $settings ) ? $settings : array();
 
 		/* translators: Placeholder 1: Order number. */
-		return $settings['payment_descriptor'] ?? __( 'Your order %order%', 'airwallex-online-payments-gateway' );
+		return isset( $settings['payment_descriptor'] ) ? (string) $settings['payment_descriptor'] : __( 'Your order %order%', 'airwallex-online-payments-gateway' );
 	}
 
-	public function getTokens() {
+	public function getTokens(): void {
 		check_ajax_referer( 'wc-airwallex-get-tokens', 'security' );
 
 		$id = get_current_user_id();
@@ -1285,9 +1364,9 @@ class Card extends WC_Payment_Gateway {
 		}
 
 		try {
-			$billingCountry = isset( $_REQUEST['billing_country'] ) ? sanitize_text_field( wp_unslash( $_REQUEST['billing_country'] ) ) : '';
-			$shippingCountry = isset( $_REQUEST['shipping_country'] ) ? sanitize_text_field( wp_unslash( $_REQUEST['shipping_country'] ) ) : '';
-			$currency = isset( $_REQUEST['currency'] ) ? sanitize_text_field( wp_unslash( $_REQUEST['currency'] ) ) : '';
+			$billingCountry = isset( $_REQUEST['billing_country'] ) && is_string( $_REQUEST['billing_country'] ) ? sanitize_text_field( wp_unslash( $_REQUEST['billing_country'] ) ) : '';
+			$shippingCountry = isset( $_REQUEST['shipping_country'] ) && is_string( $_REQUEST['shipping_country'] ) ? sanitize_text_field( wp_unslash( $_REQUEST['shipping_country'] ) ) : '';
+			$currency = isset( $_REQUEST['currency'] ) && is_string( $_REQUEST['currency'] ) ? sanitize_text_field( wp_unslash( $_REQUEST['currency'] ) ) : '';
 			// Route first: the customer id returned here must belong to the same
 			// account as the tokens listed below, or the front end pairs a
 			// customer from one account with cards from another.
@@ -1299,7 +1378,12 @@ class Card extends WC_Payment_Gateway {
 				'customer_id' => $customerId,
 			]);
 		} catch (Exception $e) {
-			LogService::getInstance()->error( 'getAirwallexCustomerId error: ' . $e->getMessage() , __METHOD__);
+			LogService::getInstance()->error(
+				'Failed to resolve Airwallex customer ID for saved cards.',
+				LogService::exceptionMetadata( $e ),
+				LogService::CARD_ELEMENT_TYPE,
+				RemoteLog::ON_CUSTOMER_ERROR
+			);
 			wp_send_json([
 				'success' => false,
 				'error' => [
@@ -1309,8 +1393,7 @@ class Card extends WC_Payment_Gateway {
 		}
 	}
 
-	public function savedTokens( $onlyAccountId = null )
-	{
+	public function savedTokens( $onlyAccountId = null ): array {
 		$tokens = WC_Payment_Tokens::get_customer_tokens(get_current_user_id());
 		$filterAccountId = is_string( $onlyAccountId ) ? $onlyAccountId : '';
 		$defaultAccountId = ( new AccountRepository() )->getDefaultAccountId();
@@ -1320,27 +1403,28 @@ class Card extends WC_Payment_Gateway {
 		foreach ($tokens as $token) {
 			if ($token->get_gateway_id() === Card::GATEWAY_ID) {
 				$paymentConsentDetail = get_metadata('payment_token', $token->get_id(), self::TOKEN_META_KEY_CONSENT_DETAIL, true);
-				$numberType = get_metadata('payment_token', $token->get_id(), 'number_type', true);
-				if (empty($numberType)) {
-					$numberType = $paymentConsentDetail['number_type'] ?? '';
+				$numberType = (string) get_metadata('payment_token', $token->get_id(), 'number_type', true);
+				if ('' === $numberType && is_array($paymentConsentDetail) && isset($paymentConsentDetail['number_type'])) {
+					$numberType = (string) $paymentConsentDetail['number_type'];
 				}
 				$accountId = '';
 				if ( is_array( $paymentConsentDetail ) && ! empty( $paymentConsentDetail[ ConnectedAccount::TOKEN_META_ACCOUNT_ID ] ) ) {
 					$accountId = (string) $paymentConsentDetail[ ConnectedAccount::TOKEN_META_ACCOUNT_ID ];
 				}
 				if ( '' === $accountId ) {
-					$accountId = (string) $defaultAccountId;
+					$accountId = $defaultAccountId;
 				}
 				if ( '' !== $filterAccountId && $accountId !== $filterAccountId ) {
 					continue;
 				}
+				$cardType = (string) $token->get_card_type();
 				$result[$token->get_id()] = [
 					'id' => $token->get_id(),
-					'last4' => $token->get_last4(),
-					'type' => $token->get_card_type(),
-					'formatted_type' => $this->formatCardType($token->get_card_type()),
-					'expiry_month' => $token->get_expiry_month(),
-					'expiry_year' => $token->get_expiry_year(),
+					'last4' => (string) $token->get_last4(),
+					'type' => $cardType,
+					'formatted_type' => $this->formatCardType($cardType),
+					'expiry_month' => (string) $token->get_expiry_month(),
+					'expiry_year' => (string) $token->get_expiry_year(),
 					'number_type' => $numberType,
 					'is_hide_cvc_element' => $this->is_skip_cvc_enabled() && in_array($numberType, ['EXTERNAL_NETWORK_TOKEN', 'AIRWALLEX_NETWORK_TOKEN'], true),
 				];
@@ -1349,7 +1433,8 @@ class Card extends WC_Payment_Gateway {
 		return $result;
 	}
 
-	public function formatCardType( $brand ) {
+	public function formatCardType( $brand ): string {
+		$brand  = (string) $brand;
 		$brands = array(
 			'visa'       => 'Visa',
 			'mastercard' => 'MasterCard',

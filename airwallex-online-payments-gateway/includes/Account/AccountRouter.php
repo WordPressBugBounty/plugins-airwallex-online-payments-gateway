@@ -4,6 +4,7 @@ namespace Airwallex\Account;
 
 use Airwallex\PayappsPlugin\CommonLibrary\Gateway\AWXClientAPI\PaymentIntent\Cancel as CancelPaymentIntent;
 use Airwallex\PayappsPlugin\CommonLibrary\Gateway\AWXClientAPI\PaymentIntent\Retrieve as RetrievePaymentIntent;
+use Airwallex\PayappsPlugin\CommonLibrary\Gateway\PluginService\Log as RemoteLog;
 use Airwallex\PayappsPlugin\CommonLibrary\Struct\PaymentIntent as StructPaymentIntent;
 use Airwallex\Services\LogService;
 use Airwallex\Services\OrderService;
@@ -11,13 +12,13 @@ use Exception;
 
 class AccountRouter {
 
-	private $repository;
+	private AccountRepository $repository;
 
-	public function __construct( AccountRepository $repository = null ) {
+	public function __construct( ?AccountRepository $repository = null ) {
 		$this->repository = $repository ? $repository : new AccountRepository();
 	}
 
-	public function resolveForOrder( $order, $env = '' ) {
+	public function resolveForOrder( $order, string $env = '' ): ConnectedAccount {
 		$stored = $this->storedAccount( $order, $env );
 		// A paid order keeps the account that took the payment. An unpaid order
 		// is resolved again so a billing-country change is not stuck on the
@@ -34,7 +35,7 @@ class AccountRouter {
 		return $this->repository->getDefault( $env );
 	}
 
-	private function storedAccount( $order, $env ) {
+	private function storedAccount( $order, string $env ): ?ConnectedAccount {
 		if ( ! is_object( $order ) || ! is_callable( array( $order, 'get_meta' ) ) ) {
 			return null;
 		}
@@ -45,7 +46,7 @@ class AccountRouter {
 		return $this->repository->getByAccountId( $existing, $env );
 	}
 
-	private function canReroute( $order ) {
+	private function canReroute( $order ): bool {
 		if ( ! is_object( $order ) ) {
 			return false;
 		}
@@ -58,7 +59,7 @@ class AccountRouter {
 		return false;
 	}
 
-	private function matchRoutedAccount( $order, $env ) {
+	private function matchRoutedAccount( $order, string $env ): ?ConnectedAccount {
 		if ( ! $this->repository->registryExists() ) {
 			return null;
 		}
@@ -77,7 +78,7 @@ class AccountRouter {
 		return null;
 	}
 
-	public function savedCardRoutingPayload() {
+	public function savedCardRoutingPayload(): array {
 		$rules   = RoutingRules::load();
 		$enabled = $rules->isEnabled() && $this->repository->registryExists();
 		return array(
@@ -88,7 +89,7 @@ class AccountRouter {
 		);
 	}
 
-	public function accountIdForSavedCards( $billingCountry, $shippingCountry, $currency ) {
+	public function accountIdForSavedCards( $billingCountry, $shippingCountry, $currency ): ?string {
 		$rules = RoutingRules::load();
 		if ( ! $rules->isEnabled() || ! $this->repository->registryExists() ) {
 			return $this->enabledDefaultAccountId();
@@ -104,7 +105,7 @@ class AccountRouter {
 		return $this->enabledDefaultAccountId();
 	}
 
-	private function hasEnabledAccountRule( RoutingRules $rules ) {
+	private function hasEnabledAccountRule( RoutingRules $rules ): bool {
 		foreach ( $rules->getRules() as $rule ) {
 			if ( empty( $rule['account_id'] ) || empty( $rule['match'] ) || ! is_array( $rule['match'] ) ) {
 				continue;
@@ -117,7 +118,7 @@ class AccountRouter {
 		return false;
 	}
 
-	private function enabledDefaultAccountId() {
+	private function enabledDefaultAccountId(): ?string {
 		$default = $this->repository->getDefault();
 		if ( $default && $default->isEnabled() && '' !== $default->getAccountId() ) {
 			return $default->getAccountId();
@@ -125,7 +126,7 @@ class AccountRouter {
 		return null;
 	}
 
-	private function enabledAccountCount() {
+	private function enabledAccountCount(): int {
 		$count = 0;
 		foreach ( $this->repository->listAccounts() as $account ) {
 			if ( $account->isEnabled() && '' !== $account->getAccountId() ) {
@@ -135,7 +136,7 @@ class AccountRouter {
 		return $count;
 	}
 
-	private function checkoutDisplaySignal( RoutingRules $rules, $billingCountry, $shippingCountry, $currency ) {
+	private function checkoutDisplaySignal( RoutingRules $rules, $billingCountry, $shippingCountry, $currency ): string {
 		$basis    = $rules->getBasis();
 		$billing  = strtoupper( trim( (string) $billingCountry ) );
 		$shipping = strtoupper( trim( (string) $shippingCountry ) );
@@ -151,7 +152,7 @@ class AccountRouter {
 		return $shipping;
 	}
 
-	public function resolveForPreview( $env = '' ) {
+	public function resolveForPreview( string $env = '' ): ConnectedAccount {
 		if ( ! $this->repository->registryExists() ) {
 			return $this->repository->getDefault( $env );
 		}
@@ -169,12 +170,12 @@ class AccountRouter {
 		return $this->repository->getDefault( $env );
 	}
 
-	public function assignToOrder( $order, $env = '' ) {
+	public function assignToOrder( $order, string $env = '' ): ConnectedAccount {
 		$account = $this->resolveForOrder( $order, $env );
 		return $this->assignAccountToOrder( $order, $account, $env );
 	}
 
-	public function assignAccountToOrder( $order, ConnectedAccount $account, $env = '' ) {
+	public function assignAccountToOrder( $order, ConnectedAccount $account, string $env = '' ): ConnectedAccount {
 		$stored = $this->storedAccount( $order, $env );
 		if ( $stored && ! $this->canReroute( $order ) ) {
 			return $stored;
@@ -224,7 +225,7 @@ class AccountRouter {
 	 * @param string $env
 	 * @return string
 	 */
-	private function accountIdOwningOrderIntent( $order, $storedAccountId, $env ) {
+	private function accountIdOwningOrderIntent( $order, string $storedAccountId, string $env ): string {
 		if ( '' !== $storedAccountId ) {
 			return $storedAccountId;
 		}
@@ -247,7 +248,7 @@ class AccountRouter {
 	 * @param string $env
 	 * @return bool
 	 */
-	private function releasePreviousAccountIntent( $order, $previousAccountId, $env ) {
+	private function releasePreviousAccountIntent( $order, string $previousAccountId, string $env ): bool {
 		$intentId = (string) $order->get_meta( OrderService::META_KEY_INTENT_ID );
 		if ( '' === $intentId ) {
 			return true;
@@ -294,7 +295,12 @@ class AccountRouter {
 				$env
 			);
 		} catch ( Exception $e ) {
-			LogService::getInstance()->error( 'Cancel payment intent before account change failed: ' . $e->getMessage() );
+			LogService::getInstance()->error(
+				'Cancel payment intent before account change failed.',
+				LogService::exceptionMetadata( $e, array( 'payment_intent_id' => $intentId ) ),
+				'',
+				RemoteLog::ON_REFUND_ERROR
+			);
 			return false;
 		}
 		if ( ! $released ) {
@@ -307,11 +313,11 @@ class AccountRouter {
 		return true;
 	}
 
-	private function clearSessionIntent( $intentId ) {
+	private function clearSessionIntent( string $intentId ): void {
 		if ( ! function_exists( 'WC' ) || ! WC() || ! WC()->session || ! is_callable( array( WC()->session, 'get' ) ) ) {
 			return;
 		}
-		if ( (string) WC()->session->get( 'airwallex_payment_intent_id' ) === (string) $intentId ) {
+		if ( (string) WC()->session->get( 'airwallex_payment_intent_id' ) === $intentId ) {
 			WC()->session->set( 'airwallex_payment_intent_id', '' );
 		}
 	}

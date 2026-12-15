@@ -9,6 +9,7 @@ use Exception;
 use WC_Order;
 use WC_Order_Refund;
 use Airwallex\PayappsPlugin\CommonLibrary\Struct\Refund as StructRefund;
+use Airwallex\PayappsPlugin\CommonLibrary\Gateway\PluginService\Log as RemoteLog;
 use Airwallex\PayappsPlugin\CommonLibrary\Struct\PaymentIntent as StructPaymentIntent;
 use Airwallex\PayappsPlugin\CommonLibrary\Configuration\Webhook;
 use Airwallex\PayappsPlugin\CommonLibrary\Gateway\AWXClientAPI\PaymentIntent\Retrieve as RetrievePaymentIntent;
@@ -24,7 +25,7 @@ class WebhookService {
 	 *
 	 * @var array
 	 */
-	private $resolvedOrders = array();
+	private array $resolvedOrders = array();
 
 	/**
 	 * Process webhook event
@@ -39,12 +40,14 @@ class WebhookService {
 		try {
 			$this->verifySignature( $headers, $msg );
 		} catch ( Exception $e ) {
-			$logService->debug(
-				'unable to verify webhook signature',
+			$logService->error(
+				'Webhook signature verification failed.',
 				array(
-					'reason'         => $e->getMessage(),
 					'correlation_id' => $this->correlationIdFromPayload( $msg ),
-				)
+					'error_code'     => RemoteLog::ERROR_CODE_WEBHOOK_SIGNATURE_INVALID,
+				),
+				'',
+				RemoteLog::ON_PROCESS_WEBHOOK_ERROR
 			);
 			wp_send_json( array( 'success' => 0 ), 401 );
 			die;
@@ -56,13 +59,18 @@ class WebhookService {
 		// must not be compared with the id stored on the order.
 		$this->applyAccountFromWebhook( $msg );
 
-		$messageData = json_decode( $msg, true );
-		$eventType       = $messageData['name'];
+		$messageData = json_decode( (string) $msg, true );
+		if ( ! is_array( $messageData ) || empty( $messageData['name'] ) || empty( $messageData['data']['object'] ) || ! is_array( $messageData['data']['object'] ) ) {
+			return;
+		}
+		$eventType       = (string) $messageData['name'];
 		$eventObjectType = explode( '.', $eventType )[0];
 		if ( 'payment_intent' === $eventObjectType ) {
-			$logService->debug( '🖧 received payment_intent webhook' );
 			$paymentIntent = new StructPaymentIntent( $messageData['data']['object'] );
-			$logService->debug( '🖧 received payment_intent webhook, name: ' . $eventType . ' payment intent id: ' . $paymentIntent->getId());
+			if ( $this->isForeignMultisitePaymentIntent( $paymentIntent ) ) {
+				return;
+			}
+			$logService->debug( 'Received payment_intent webhook', array( 'event_type' => $eventType, 'intent_id' => $paymentIntent->getId() ) );
 			$orderId       = $this->getOrderIdForPaymentIntent( $paymentIntent );
 
 			/**
@@ -85,7 +93,18 @@ class WebhookService {
 							$trustedPaymentIntent = $this->getTrustedPaymentIntent( $paymentIntent );
 							\Airwallex\Gateways\FunnelKitUpsell::getInstance()->recordChargedUpsellFromWebhook( $order, $trustedPaymentIntent );
 						} catch ( Exception $e ) {
-							$logService->error( 'Upsell webhook could not record the charged offer: ' . $e->getMessage() );
+							$logService->error(
+								'Upsell webhook failed to record charged offer.',
+								LogService::exceptionMetadata(
+									$e,
+									array(
+										'order_id'          => $order->get_id(),
+										'payment_intent_id' => $paymentIntent->getId(),
+									)
+								),
+								'',
+								RemoteLog::ON_PROCESS_WEBHOOK_ERROR
+							);
 							// 500 asks Airwallex to retry. The controller maps every other exception to 401.
 							wp_send_json( array( 'success' => 0 ), 500 );
 							die;
@@ -105,6 +124,10 @@ class WebhookService {
 						$logService->debug( 'skip cancelled webhook to avoid long pending orders being marked failed', $eventType );
 						break;
 					case Webhook::STATUS_PAYMENT_INTENT_PAYMENT_FAILED:
+						if ( $this->isSubscriptionRenewalOrder( $order ) ) {
+							$logService->debug( '🖧 payment failed webhook skipped for subscription renewal order', $eventType );
+							break;
+						}
 						$logService->debug( '🖧 payment failed webhook, marking order declined', $eventType );
 						$orderService->setTemporaryOrderStateAfterDecline( $order );
 						break;
@@ -138,7 +161,6 @@ class WebhookService {
 			return;
 		}
 		if ( 'refund' === $eventObjectType ) {
-			$logService->debug( '🖧 received refund webhook' );
 			$refund = new StructRefund( $messageData['data']['object'] );
 			// Per Airwallex Refund API docs, refund statuses are RECEIVED, ACCEPTED, SETTLED, and FAILED.
 			// ACCEPTED means the refund has been accepted by the payment method provider and can be
@@ -193,7 +215,10 @@ class WebhookService {
 				$paymentIntentId = $refund->getPaymentIntentId();
 				$order           = $orderService->getOrderByPaymentIntentId( $paymentIntentId );
 				if ( empty( $order ) ) {
-					$logService->warning( __METHOD__ . ' - no order found for refund', array( 'paymentIntent' => $paymentIntentId ) );
+					$logService->debug( __METHOD__ . ' - no order found for refund', array( 'payment_intent_id' => $paymentIntentId ) );
+					if ( function_exists( 'is_multisite' ) && is_multisite() ) {
+						return;
+					}
 					throw new Exception( esc_html( 'no order found for refund on payment_intent ' . $paymentIntentId ) );
 				}
 
@@ -246,7 +271,17 @@ class WebhookService {
 									$refund->getId()
 								)
 							);
-							$logService->error( __METHOD__ . ' failed to create WC refund from webhook notification', $refundData );
+							$logService->error(
+								'Failed to create WooCommerce refund from webhook notification.',
+								array(
+									'order_id'          => $order->get_id(),
+									'refund_id'         => $refund->getId(),
+									'payment_intent_id' => $paymentIntentId,
+									'error_code'        => RemoteLog::ERROR_CODE_INTERNAL_ERROR,
+								),
+								'',
+								RemoteLog::ON_PROCESS_WEBHOOK_ERROR
+							);
 						}
 					}
 				}
@@ -260,7 +295,7 @@ class WebhookService {
 	 * @param array $messageData
 	 * @return string
 	 */
-	private function extractRefundFailureReason( array $messageData ) {
+	private function extractRefundFailureReason( array $messageData ): string {
 		$object = isset( $messageData['data']['object'] ) && is_array( $messageData['data']['object'] ) ? $messageData['data']['object'] : array();
 		$error  = isset( $messageData['data']['error'] ) && is_array( $messageData['data']['error'] ) ? $messageData['data']['error'] : array();
 
@@ -299,7 +334,7 @@ class WebhookService {
 	 * @param string       $failureReason
 	 * @return string
 	 */
-	private function buildRefundFailureNote( $eventType, StructRefund $refund, $failureReason = '' ) {
+	private function buildRefundFailureNote( $eventType, StructRefund $refund, string $failureReason = '' ): string {
 		if ( '' !== $failureReason ) {
 			return sprintf(
 				/* translators: 1: Webhook event name, 2: Refund ID, 3: Refund amount, 4: Failure reason. */
@@ -373,6 +408,25 @@ class WebhookService {
 	 * @throws Exception
 	 */
 	private function verifySignature( $headers, $msg ) {
+		if ( $this->isForeignMultisitePayload( $msg ) ) {
+			$repository = new AccountRepository();
+			if ( $repository->registryExists() ) {
+				foreach ( $repository->listAccounts() as $account ) {
+					$candidate = trim( (string) $account->getWebhookSecret() );
+					if ( '' === $candidate ) {
+						continue;
+					}
+					try {
+						Util::verifySignature( $headers, $msg, $candidate );
+						return;
+					} catch ( Exception $e ) {
+						continue;
+					}
+				}
+				throw new Exception( 'Webhook signature did not match any connected account.' );
+			}
+		}
+
 		// Single-account stores keep the legacy secret. A registry uses the
 		// secret of the account stored on the order from this webhook.
 		$secret = $this->resolveWebhookSecret( $msg );
@@ -393,26 +447,26 @@ class WebhookService {
 	 * @param string $msg
 	 * @return string
 	 */
-	private function correlationIdFromPayload( $msg ) {
+	private function correlationIdFromPayload( $msg ): string {
 		$decoded = json_decode( (string) $msg, true );
 		$id      = is_array( $decoded ) && isset( $decoded['id'] ) ? $decoded['id'] : '';
 
 		return Util::correlationId( $id );
 	}
 
-	private function resolveWebhookSecret( $msg ) {
+	private function resolveWebhookSecret( $msg ): string {
 		$repository = new AccountRepository();
 		if ( ! $repository->registryExists() ) {
 			return Util::getWebhookSecret();
 		}
 
-		$order = $this->orderFromWebhook( $msg );
-		if ( ! $order ) {
-			throw new Exception( 'No order found for webhook under a multi-account configuration.' );
-		}
-		$account = $this->accountForWebhookOrder( $repository, $order );
+		$account = $this->registryAccountFromWebhook( $repository, $msg );
 		if ( ! $account instanceof ConnectedAccount ) {
-			throw new Exception( 'Webhook order has no connected account.' );
+			throw new Exception(
+				$this->orderFromWebhook( $msg )
+					? 'Webhook order has no connected account.'
+					: 'No order found for webhook under a multi-account configuration.'
+			);
 		}
 		// Use this account's secret, including the default account when the
 		// order has no account id. Do not read account_id / accountId from
@@ -421,7 +475,17 @@ class WebhookService {
 		return $account->getWebhookSecret();
 	}
 
-	private function accountForWebhookOrder( AccountRepository $repository, $order ) {
+	private function registryAccountFromWebhook( AccountRepository $repository, $msg ): ?ConnectedAccount {
+		$order = $this->orderFromWebhook( $msg );
+		if ( $order ) {
+			return $this->accountForWebhookOrder( $repository, $order );
+		}
+		return 1 === count( $repository->listAccounts() )
+			? $repository->getDefault()
+			: null;
+	}
+
+	private function accountForWebhookOrder( AccountRepository $repository, $order ): ?ConnectedAccount {
 		$accountId = '';
 		if ( is_object( $order ) && is_callable( array( $order, 'get_meta' ) ) ) {
 			$accountId = (string) $order->get_meta( ConnectedAccount::ORDER_META_ACCOUNT_ID );
@@ -442,12 +506,8 @@ class WebhookService {
 		if ( ! $repository->registryExists() ) {
 			return;
 		}
-		$order = $this->orderFromWebhook( $msg );
-		if ( ! $order ) {
-			return;
-		}
 		try {
-			$account = $this->accountForWebhookOrder( $repository, $order );
+			$account = $this->registryAccountFromWebhook( $repository, $msg );
 		} catch ( Exception $e ) {
 			return;
 		}
@@ -485,6 +545,9 @@ class WebhookService {
 		$eventObjectType = explode( '.', (string) $data['name'] )[0];
 		if ( 'payment_intent' === $eventObjectType ) {
 			$paymentIntent = new StructPaymentIntent( $data['data']['object'] );
+			if ( $this->isForeignMultisitePaymentIntent( $paymentIntent ) ) {
+				return null;
+			}
 			$orderId       = $this->getOrderIdForPaymentIntent( $paymentIntent );
 			if ( $orderId <= 0 ) {
 				return null;
@@ -511,12 +574,55 @@ class WebhookService {
 	}
 
 	/**
+	 * Whether the order is a WooCommerce Subscriptions renewal order.
+	 *
+	 * Renewal order failure status and retry scheduling are managed by
+	 * WooCommerce Subscriptions and do_subscription_payment(), so the async
+	 * payment_intent.payment_failed webhook must not overwrite the order status.
+	 *
+	 * @param mixed $order
+	 * @return bool
+	 */
+	private function isSubscriptionRenewalOrder( $order ): bool {
+		if ( ! is_object( $order ) ) {
+			return false;
+		}
+		if ( function_exists( 'wcs_order_contains_renewal' ) && wcs_order_contains_renewal( $order ) ) {
+			return true;
+		}
+		return is_callable( array( $order, 'get_meta' ) ) && '' !== (string) $order->get_meta( '_subscription_renewal' );
+	}
+
+	private function isForeignMultisitePayload( $msg ): bool {
+		if ( ! function_exists( 'is_multisite' ) || ! is_multisite() || ! function_exists( 'get_current_blog_id' ) ) {
+			return false;
+		}
+		$data = json_decode( (string) $msg, true );
+		if ( ! is_array( $data ) || empty( $data['name'] ) || empty( $data['data']['object'] ) || ! is_array( $data['data']['object'] ) ) {
+			return false;
+		}
+		$eventObjectType = explode( '.', (string) $data['name'] )[0];
+		if ( 'payment_intent' === $eventObjectType ) {
+			return $this->isForeignMultisitePaymentIntent( new StructPaymentIntent( $data['data']['object'] ) );
+		}
+		return 'refund' === $eventObjectType && null === $this->orderFromWebhook( $msg );
+	}
+
+	private function isForeignMultisitePaymentIntent( StructPaymentIntent $paymentIntent ): bool {
+		if ( ! function_exists( 'is_multisite' ) || ! is_multisite() || ! function_exists( 'get_current_blog_id' ) ) {
+			return false;
+		}
+		$metaData = $paymentIntent->getMetadata();
+		return ! empty( $metaData['wp_blog_id'] ) && (int) $metaData['wp_blog_id'] !== (int) get_current_blog_id();
+	}
+
+	/**
 	 * Get order id from payment intent
 	 *
 	 * @param StructPaymentIntent $paymentIntent
 	 * @return int
 	 */
-	private function getOrderIdForPaymentIntent( StructPaymentIntent $paymentIntent ) {
+	private function getOrderIdForPaymentIntent( StructPaymentIntent $paymentIntent ): int {
 		$metaData = $paymentIntent->getMetadata();
 		if ( ! empty( $metaData['wp_order_id'] ) ) {
 			return (int) $metaData['wp_order_id'];

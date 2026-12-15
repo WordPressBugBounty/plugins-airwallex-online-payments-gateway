@@ -6,18 +6,29 @@ use Airwallex\PayappsPlugin\CommonLibrary\Struct\AbstractBase;
 
 trait CacheTrait
 {
+    public function buildHashedCacheKey(string $prefix, array $parts): string
+    {
+        return $prefix . '_' . hash('sha256', CacheManager::encodeKeyParts($parts));
+    }
+
     public function cacheRemember(string $key, callable $callback, int $ttl = 3600)
     {
         $cache = CacheManager::getInstance();
-        $cachedValue = $cache->get($key);
+        $scopedKey = CacheManager::scopedKey($key);
+        $cachedValue = $cache->get($scopedKey);
 
-        if (!empty($cachedValue)) {
+        if ($cachedValue !== null && $cachedValue !== false && $cachedValue !== '') {
             return $cachedValue;
         }
 
         $value = $callback();
-        $cache->set($key, $value, $ttl);
+        $cache->set($scopedKey, $value, $ttl);
         return $value;
+    }
+
+    public function cacheRemove(string $key): bool
+    {
+        return CacheManager::getInstance()->remove(CacheManager::scopedKey($key));
     }
 
     private function serializeSingleItem($item): array
@@ -45,9 +56,12 @@ trait CacheTrait
             return null;
         }
 
-        return new $classType(
-            is_string($rawData) ? json_decode($rawData, true) : (array)$rawData
-        );
+        $decoded = is_string($rawData) ? json_decode($rawData, true) : $rawData;
+        if (!is_array($decoded)) {
+            return null;
+        }
+
+        return new $classType($decoded);
     }
 
     public function serialize($value): string
@@ -56,7 +70,8 @@ trait CacheTrait
             ? array_map([$this, 'serializeSingleItem'], $value)
             : $this->serializeSingleItem($value);
 
-        return json_encode($data);
+        $encoded = json_encode($data);
+        return $encoded === false ? '' : $encoded;
     }
 
     public function deserialize(string $serializedData)
@@ -67,24 +82,20 @@ trait CacheTrait
 
         $data = json_decode($serializedData, true);
 
-        if ($data === null) {
-            return null;
-        }
-
-        if (isset($data['raw_data'])) {
-            return $this->deserializeSingleItem($data);
-        }
-
         if (!is_array($data)) {
             return null;
         }
 
+        if (array_key_exists('raw_data', $data)) {
+            return $this->deserializeSingleItem($data);
+        }
+
         $result = [];
-        foreach ($data as $item) {
-            if (!isset($item['raw_data'])) {
+        foreach ($data as $key => $item) {
+            if (!is_array($item) || !array_key_exists('raw_data', $item)) {
                 return null;
             }
-            $result[] = $this->deserializeSingleItem($item);
+            $result[$key] = $this->deserializeSingleItem($item);
         }
         return $result;
     }

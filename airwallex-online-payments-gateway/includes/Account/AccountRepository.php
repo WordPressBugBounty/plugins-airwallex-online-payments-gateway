@@ -2,8 +2,6 @@
 
 namespace Airwallex\Account;
 
-use Airwallex\Client\AdminClient;
-use Airwallex\PayappsPlugin\CommonLibrary\Configuration\Init as CommonLibraryInit;
 use Airwallex\Services\Util;
 use Exception;
 
@@ -13,33 +11,42 @@ class AccountRepository {
 
 	const LEGACY_RESOLVE_DEFERRED = 'legacy_resolve_deferred';
 
-	private static $syncingEnvironments = false;
+	private static bool $syncingEnvironments = false;
 
-	private static $resolvingLegacyAccountId = false;
+	private static bool $resolvingLegacyAccountId = false;
 
-	private $resolvedLegacyAccountIds = array();
+	private array $resolvedLegacyAccountIds = array();
 
-	private $pendingLegacyDefer = array();
+	private array $pendingLegacyDefer = array();
 
-	public function registryExists() {
+	public function registryExists(): bool {
 		$registry = get_option( self::OPTION_CONNECTED_ACCOUNTS, null );
 		return is_array( $registry ) && ! empty( $registry );
 	}
 
-	protected function readRegistry() {
+	public function hasRegisteredAccounts( string $env = '' ): bool {
+		$registry = $this->readRegistry();
+		return ! empty( $registry[ $this->envKey( $env ) ]['accounts'] );
+	}
+
+	protected function readRegistry(): array {
 		$registry = get_option( self::OPTION_CONNECTED_ACCOUNTS, array() );
 		return is_array( $registry ) ? $registry : array();
 	}
 
-	protected function writeRegistry( array $registry ) {
-		update_option( self::OPTION_CONNECTED_ACCOUNTS, $registry, 'yes' );
+	protected function writeRegistry( array $registry ): bool {
+		if ( $this->readRegistry() === $registry ) {
+			return true;
+		}
+		update_option( self::OPTION_CONNECTED_ACCOUNTS, $registry, true );
+		return $this->readRegistry() === $registry;
 	}
 
-	protected function envKey( $env = '' ) {
+	protected function envKey( string $env = '' ): string {
 		return Util::normalizeEnvironment( $env ? $env : Util::getEnvironment() );
 	}
 
-	public function getDefault( $env = '' ) {
+	public function getDefault( string $env = '' ): ConnectedAccount {
 		if ( ! $this->registryExists() ) {
 			return ConnectedAccount::fromLegacyOptions( $env );
 		}
@@ -47,26 +54,63 @@ class AccountRepository {
 
 		$envKey   = $this->envKey( $env );
 		$registry = $this->readRegistry();
-		if ( empty( $registry[ $envKey ]['accounts'] ) ) {
+		if ( empty( $registry[ $envKey ]['accounts'] ) || ! is_array( $registry[ $envKey ]['accounts'] ) ) {
 			return ConnectedAccount::fromLegacyOptions( $env );
 		}
 
 		$accounts  = $registry[ $envKey ]['accounts'];
-		$defaultId = isset( $registry[ $envKey ]['default_account_id'] ) ? $registry[ $envKey ]['default_account_id'] : '';
-		if ( '' !== $defaultId && isset( $accounts[ $defaultId ] ) ) {
+		$defaultId = isset( $registry[ $envKey ]['default_account_id'] ) ? (string) $registry[ $envKey ]['default_account_id'] : '';
+		if ( '' !== $defaultId && isset( $accounts[ $defaultId ] ) && is_array( $accounts[ $defaultId ] ) ) {
 			return $this->hydrate( $defaultId, $accounts[ $defaultId ] );
 		}
 
 		// Fallback: first account in the map.
-		if ( empty( $accounts ) ) {
-			return ConnectedAccount::fromLegacyOptions( $env );
-		}
 		$keys    = array_keys( $accounts );
-		$firstId = $keys[0];
-		return $this->hydrate( $firstId, $accounts[ $firstId ] );
+		$firstId = (string) $keys[0];
+		return $this->hydrate( $firstId, is_array( $accounts[ $firstId ] ) ? $accounts[ $firstId ] : array() );
 	}
 
-	public function listAccounts( $env = '' ) {
+	/**
+	 * Read the default account for an environment directly from the registry without legacy fallback.
+	 *
+	 * @param string $env
+	 * @return ConnectedAccount|null
+	 */
+	public function readRegistryDefaultAccount( string $env = '' ): ?ConnectedAccount {
+		$envKey    = $this->envKey( $env );
+		$registry  = $this->readRegistry();
+		$defaultId = $registry[ $envKey ]['default_account_id'] ?? '';
+		$data      = $registry[ $envKey ]['accounts'][ $defaultId ] ?? null;
+		if ( is_array( $data ) ) {
+			return $this->hydrate( (string) $defaultId, $data );
+		}
+		return null;
+	}
+
+	/**
+	 * Read the default account for an environment without migrating or authenticating.
+	 *
+	 * @param string $env
+	 * @return ConnectedAccount
+	 */
+	public function readDefaultAccount( string $env = '' ): ConnectedAccount {
+		$account = $this->readRegistryDefaultAccount( $env );
+		if ( $account instanceof ConnectedAccount ) {
+			return $account;
+		}
+		$envKey = $this->envKey( $env );
+		$suffix = Util::ENV_SANDBOX === $envKey ? '_demo' : '';
+		return new ConnectedAccount(
+			array(
+				'account_id'      => get_option( 'airwallex_account_id' . $suffix, '' ),
+				'client_id'       => get_option( 'airwallex_client_id' . $suffix, '' ),
+				'api_key'         => get_option( 'airwallex_api_key' . $suffix, '' ),
+				'connection_type' => get_option( 'airwallex_connection_type' . $suffix, '' ),
+			)
+		);
+	}
+
+	public function listAccounts( string $env = '' ): array {
 		if ( ! $this->registryExists() ) {
 			return array( ConnectedAccount::fromLegacyOptions( $env ) );
 		}
@@ -74,37 +118,45 @@ class AccountRepository {
 
 		$envKey   = $this->envKey( $env );
 		$registry = $this->readRegistry();
-		if ( empty( $registry[ $envKey ]['accounts'] ) ) {
+		if ( empty( $registry[ $envKey ]['accounts'] ) || ! is_array( $registry[ $envKey ]['accounts'] ) ) {
 			return array( ConnectedAccount::fromLegacyOptions( $env ) );
 		}
 
 		$list = array();
 		foreach ( $registry[ $envKey ]['accounts'] as $accountId => $data ) {
-			$list[] = $this->hydrate( $accountId, $data );
+			if ( is_array( $data ) ) {
+				$list[] = $this->hydrate( (string) $accountId, $data );
+			}
 		}
 		return $list;
 	}
 
-	public function getByAccountId( $accountId, $env = '' ) {
-		if ( '' === (string) $accountId ) {
+	public function getByAccountId( $accountId, string $env = '' ): ?ConnectedAccount {
+		$accountId = (string) $accountId;
+		if ( '' === $accountId ) {
 			return null;
 		}
 
 		if ( ! $this->registryExists() ) {
-			$legacy = ConnectedAccount::fromLegacyOptions( $env );
-			return ( $legacy->getAccountId() === (string) $accountId ) ? $legacy : null;
+			$legacy   = ConnectedAccount::fromLegacyOptions( $env );
+			$legacyId = $legacy->getAccountId();
+			if ( '' === $legacyId ) {
+				$legacyId = $this->resolvedLegacyAccountIds[ $this->envKey( $env ) ] ?? '';
+				return ( $legacyId === $accountId ) ? $this->hydrate( $legacyId, $legacy->toArray() ) : null;
+			}
+			return ( $legacyId === $accountId ) ? $legacy : null;
 		}
 		$this->syncMissingEnvironments();
 
 		$envKey   = $this->envKey( $env );
 		$registry = $this->readRegistry();
-		if ( isset( $registry[ $envKey ]['accounts'][ $accountId ] ) ) {
+		if ( isset( $registry[ $envKey ]['accounts'][ $accountId ] ) && is_array( $registry[ $envKey ]['accounts'][ $accountId ] ) ) {
 			return $this->hydrate( $accountId, $registry[ $envKey ]['accounts'][ $accountId ] );
 		}
 		return null;
 	}
 
-	public function getForOrder( $order, $env = '' ) {
+	public function getForOrder( $order, string $env = '' ): ConnectedAccount {
 		if ( is_object( $order ) && is_callable( array( $order, 'get_meta' ) ) ) {
 			$accountId = (string) $order->get_meta( ConnectedAccount::ORDER_META_ACCOUNT_ID );
 			if ( '' !== $accountId ) {
@@ -129,7 +181,7 @@ class AccountRepository {
 		return $this->getDefault( $env );
 	}
 
-	public function getDefaultAccountId( $env = '' ) {
+	public function getDefaultAccountId( string $env = '' ): string {
 		if ( ! $this->registryExists() ) {
 			return Util::getAccountId( $env );
 		}
@@ -139,12 +191,12 @@ class AccountRepository {
 		return isset( $registry[ $envKey ]['default_account_id'] ) ? (string) $registry[ $envKey ]['default_account_id'] : '';
 	}
 
-	protected function hydrate( $accountId, array $data ) {
+	protected function hydrate( string $accountId, array $data ): ConnectedAccount {
 		$data['account_id'] = $accountId;
 		return new ConnectedAccount( $data );
 	}
 
-	public function initializeFromFirstConnect( ConnectedAccount $account, $env = '' ) {
+	public function initializeFromFirstConnect( ConnectedAccount $account, string $env = '' ): bool {
 		if ( $this->registryExists() ) {
 			return false;
 		}
@@ -155,12 +207,24 @@ class AccountRepository {
 		$envKey   = $this->envKey( $env );
 		$registry = $this->initialRegistry( $env, $account );
 
-		$this->writeRegistry( $registry );
+		if ( ! $this->writeRegistry( $registry ) ) {
+			return false;
+		}
 		$this->mirrorDefaultToLegacyOptions( $account, $env );
 		return true;
 	}
 
-	public function addAccount( ConnectedAccount $newAccount, $env = '' ) {
+	public function syncConnectedDefault( ConnectedAccount $account, string $env, bool $wasNew = false ): bool {
+		if ( $this->registryExists() ) {
+			return $this->updateDefaultAccount( $account, $env );
+		}
+		if ( $wasNew ) {
+			return $this->initializeFromFirstConnect( $account, $env );
+		}
+		return true;
+	}
+
+	public function addAccount( ConnectedAccount $newAccount, string $env = '' ): bool {
 		if ( '' === $newAccount->getAccountId() ) {
 			return false;
 		}
@@ -195,7 +259,9 @@ class AccountRepository {
 				'default_account_id' => $defaultId,
 				'accounts'           => $accounts,
 			);
-			$this->writeRegistry( $registry );
+			if ( ! $this->writeRegistry( $registry ) ) {
+				return false;
+			}
 
 			$default = $this->getByAccountId( $defaultId, $env );
 			if ( $default ) {
@@ -209,7 +275,9 @@ class AccountRepository {
 			return false;
 		}
 		$registry[ $envKey ]['accounts'][ $newAccount->getAccountId() ] = $newAccount->toArray();
-		$this->writeRegistry( $registry );
+		if ( ! $this->writeRegistry( $registry ) ) {
+			return false;
+		}
 		$this->syncMissingEnvironments( true );
 		return true;
 	}
@@ -222,7 +290,7 @@ class AccountRepository {
 	 * @param ConnectedAccount|null $activeAccount Account being connected, when this is the first connect.
 	 * @return array
 	 */
-	private function initialRegistry( $activeEnv, $activeAccount = null ) {
+	private function initialRegistry( string $activeEnv, ?ConnectedAccount $activeAccount = null ): array {
 		$registry = array();
 		$activeKey = $this->envKey( $activeEnv );
 		$otherEnv  = Util::ENV_PROD === $activeKey ? Util::ENV_SANDBOX : Util::ENV_PROD;
@@ -240,7 +308,7 @@ class AccountRepository {
 		return $registry;
 	}
 
-	private function putLegacyEnvironment( array &$registry, $env, $resolveMissingIds ) {
+	private function putLegacyEnvironment( array &$registry, string $env, bool $resolveMissingIds ): void {
 		$key = $this->envKey( $env );
 		if ( ! empty( $registry[ $key ]['accounts'] ) ) {
 			return;
@@ -272,7 +340,7 @@ class AccountRepository {
 	 * @param string $env
 	 * @return bool
 	 */
-	public function legacyAccountCanBeMigrated( $env = '' ) {
+	public function legacyAccountCanBeMigrated( string $env = '' ): bool {
 		$stored = $this->storedLegacyCredentials( $env );
 		if ( null === $stored || '' !== $stored['account_id'] ) {
 			return true;
@@ -288,7 +356,7 @@ class AccountRepository {
 		$this->resolvedLegacyAccountIds[ $key ] = $accountId;
 		return true;
 	}
-	private function syncMissingEnvironments( $resolveMissingIds = false ) {
+	private function syncMissingEnvironments( bool $resolveMissingIds = false ): void {
 		if ( self::$syncingEnvironments || ! $this->registryExists() ) {
 			return;
 		}
@@ -309,14 +377,14 @@ class AccountRepository {
 	 *
 	 * @param string $env
 	 */
-	public function resolveUnseededLegacyAccount( $env = '' ) {
+	public function resolveUnseededLegacyAccount( string $env = '' ): void {
 		if ( ! $this->registryExists() ) {
 			return;
 		}
 		$this->seedLegacyEnvironment( $env, true );
 	}
 
-	private function seedLegacyEnvironment( $env, $resolveMissingIds = false ) {
+	private function seedLegacyEnvironment( string $env, bool $resolveMissingIds = false ): void {
 		$envKey   = $this->envKey( $env );
 		$registry = $this->readRegistry();
 		if ( ! empty( $registry[ $envKey ]['accounts'] ) ) {
@@ -332,11 +400,13 @@ class AccountRepository {
 				$migrated->getAccountId() => $migrated->toArray(),
 			),
 		);
-		$this->writeRegistry( $registry );
+		if ( ! $this->writeRegistry( $registry ) ) {
+			return;
+		}
 		$this->mirrorDefaultToLegacyOptions( $migrated, $env );
 	}
 
-	private function migratedLegacyAccount( $env, $resolveMissingIds = false, $writeDefer = true ) {
+	private function migratedLegacyAccount( string $env, bool $resolveMissingIds = false, bool $writeDefer = true ): ?ConnectedAccount {
 		$stored = $this->storedLegacyCredentials( $env );
 		if ( null === $stored ) {
 			return null;
@@ -383,7 +453,7 @@ class AccountRepository {
 	 * @param string $env
 	 * @return array|null
 	 */
-	private function storedLegacyCredentials( $env ) {
+	private function storedLegacyCredentials( string $env ): ?array {
 		$suffix   = Util::isSandboxEnvironment( $env ) ? '_demo' : '';
 		$clientId = get_option( 'airwallex_client_id' . $suffix, '' );
 		$apiKey   = get_option( 'airwallex_api_key' . $suffix, '' );
@@ -402,18 +472,18 @@ class AccountRepository {
 		);
 	}
 
-	private function legacyCredentialFingerprint( array $stored ) {
+	private function legacyCredentialFingerprint( array $stored ): string {
 		return md5( $stored['client_id'] . "\n" . $stored['api_key'] );
 	}
 
-	private function legacyResolveIsDeferred( $env, array $stored ) {
+	private function legacyResolveIsDeferred( string $env, array $stored ): bool {
 		$registry = $this->readRegistry();
 		$envKey   = $this->envKey( $env );
 		$deferred = isset( $registry[ $envKey ][ self::LEGACY_RESOLVE_DEFERRED ] ) ? (string) $registry[ $envKey ][ self::LEGACY_RESOLVE_DEFERRED ] : '';
 		return '' !== $deferred && $deferred === $this->legacyCredentialFingerprint( $stored );
 	}
 
-	private function deferLegacyResolve( $env, array $stored ) {
+	private function deferLegacyResolve( string $env, array $stored ): void {
 		$envKey   = $this->envKey( $env );
 		$registry = $this->readRegistry();
 		if ( ! isset( $registry[ $envKey ] ) || ! is_array( $registry[ $envKey ] ) ) {
@@ -426,28 +496,19 @@ class AccountRepository {
 		$this->writeRegistry( $registry );
 	}
 
-	private function accountIdForLegacyCredentials( $env, $clientId, $apiKey ) {
+	private function accountIdForLegacyCredentials( string $env, string $clientId, string $apiKey ): string {
 		if ( self::$resolvingLegacyAccountId ) {
 			return '';
 		}
 		self::$resolvingLegacyAccountId = true;
-		$init     = CommonLibraryInit::getInstance();
-		$previous = array(
-			'env'       => $init->get( 'env' ),
-			'client_id' => $init->get( 'client_id' ),
-			'api_key'   => $init->get( 'api_key' ),
-		);
 		try {
-			return AdminClient::getInstance()->getAuthenticatedAccountId( $this->envKey( $env ), $clientId, $apiKey );
-		} catch ( \Throwable $e ) {
-			return '';
+			return Util::resolveAccountId( $this->envKey( $env ), $clientId, $apiKey );
 		} finally {
-			CommonLibraryInit::getInstance()->updateConfig( $previous );
 			self::$resolvingLegacyAccountId = false;
 		}
 	}
 
-	public function updateDefaultAccount( ConnectedAccount $account, $env = '' ) {
+	public function updateDefaultAccount( ConnectedAccount $account, string $env = '' ): bool {
 		if ( ! $this->registryExists() ) {
 			return false;
 		}
@@ -456,7 +517,7 @@ class AccountRepository {
 
 		$accountId = $account->getAccountId();
 		if ( '' === $accountId ) {
-			$accountId = isset( $registry[ $envKey ]['default_account_id'] ) ? $registry[ $envKey ]['default_account_id'] : '';
+			$accountId = isset( $registry[ $envKey ]['default_account_id'] ) ? (string) $registry[ $envKey ]['default_account_id'] : '';
 		}
 		if ( '' === $accountId ) {
 			return false;
@@ -467,13 +528,15 @@ class AccountRepository {
 		// rules can still resolve it.
 		$registry[ $envKey ]['accounts'][ $accountId ] = $account->toArray();
 		$registry[ $envKey ]['default_account_id']     = $accountId;
-		$this->writeRegistry( $registry );
+		if ( ! $this->writeRegistry( $registry ) ) {
+			return false;
+		}
 
 		$this->mirrorDefaultToLegacyOptions( $this->getByAccountId( $accountId, $env ), $env );
 		return true;
 	}
 
-	public function updateAccount( ConnectedAccount $account, $env = '' ) {
+	public function updateAccount( ConnectedAccount $account, string $env = '' ): bool {
 		if ( ! $this->registryExists() || '' === $account->getAccountId() ) {
 			return false;
 		}
@@ -483,7 +546,9 @@ class AccountRepository {
 			return false;
 		}
 		$registry[ $envKey ]['accounts'][ $account->getAccountId() ] = $account->toArray();
-		$this->writeRegistry( $registry );
+		if ( ! $this->writeRegistry( $registry ) ) {
+			return false;
+		}
 		$defaultId = isset( $registry[ $envKey ]['default_account_id'] ) ? (string) $registry[ $envKey ]['default_account_id'] : '';
 		if ( $defaultId === $account->getAccountId() ) {
 			$this->mirrorDefaultToLegacyOptions( $account, $env );
@@ -491,7 +556,8 @@ class AccountRepository {
 		return true;
 	}
 
-	public function setDefaultAccountId( $accountId, $env = '' ) {
+	public function setDefaultAccountId( $accountId, string $env = '' ): bool {
+		$accountId = (string) $accountId;
 		if ( ! $this->registryExists() ) {
 			return false;
 		}
@@ -501,13 +567,16 @@ class AccountRepository {
 			return false;
 		}
 		$registry[ $envKey ]['default_account_id'] = $accountId;
-		$this->writeRegistry( $registry );
+		if ( ! $this->writeRegistry( $registry ) ) {
+			return false;
+		}
 
 		$this->mirrorDefaultToLegacyOptions( $this->getByAccountId( $accountId, $env ), $env );
 		return true;
 	}
 
-	public function removeAccount( $accountId, $env = '' ) {
+	public function removeAccount( $accountId, string $env = '' ): bool {
+		$accountId = (string) $accountId;
 		if ( ! $this->registryExists() ) {
 			return false;
 		}
@@ -521,21 +590,52 @@ class AccountRepository {
 			return false;
 		}
 		unset( $registry[ $envKey ]['accounts'][ $accountId ] );
-		$this->writeRegistry( $registry );
-		return true;
+		return $this->writeRegistry( $registry );
 	}
 
-	public function mirrorDefaultToLegacyOptions( $account, $env = '' ) {
+	/**
+	 * Clear the registry bucket when at most one account is connected for the environment.
+	 *
+	 * Contract: callers disconnecting an account must clear the environment's legacy options
+	 * first (and hold any disconnect advisory lock) before calling clearSingleAccount(), so
+	 * concurrent or subsequent reads via syncMissingEnvironments() cannot re-seed the cleared
+	 * account from leftover legacy options.
+	 *
+	 * @param string $env
+	 * @return bool
+	 */
+	public function clearSingleAccount( string $env = '' ): bool {
+		if ( ! $this->registryExists() ) {
+			return true;
+		}
+		$envKey   = $this->envKey( $env );
+		$registry = $this->readRegistry();
+		$accounts = isset( $registry[ $envKey ]['accounts'] ) && is_array( $registry[ $envKey ]['accounts'] )
+			? $registry[ $envKey ]['accounts']
+			: array();
+		if ( count( $accounts ) > 1 ) {
+			return false;
+		}
+		$registry[ $envKey ] = array(
+			'default_account_id' => '',
+			'accounts'           => array(),
+		);
+		return $this->writeRegistry( $registry );
+	}
+
+	public function mirrorDefaultToLegacyOptions( $account, string $env = '' ): void {
 		if ( ! $account instanceof ConnectedAccount ) {
 			return;
 		}
 		$suffix = Util::isSandboxEnvironment( $env ) ? '_demo' : '';
 
-		update_option( 'airwallex_client_id' . $suffix, $account->getClientId(), 'yes' );
-		update_option( 'airwallex_api_key' . $suffix, $account->getApiKey(), 'yes' );
-		update_option( 'airwallex_webhook_secret' . $suffix, $account->getWebhookSecret(), 'yes' );
-		update_option( 'airwallex_account_id' . $suffix, $account->getAccountId(), 'yes' );
-		update_option( 'airwallex_account_name' . $suffix, $account->getAccountName(), 'yes' );
-		update_option( Util::getConnectionTypeOptionKey( $env ), $account->getConnectionType(), 'yes' );
+		update_option( 'airwallex_client_id' . $suffix, $account->getClientId(), true );
+		update_option( 'airwallex_api_key' . $suffix, $account->getApiKey(), true );
+		if ( get_option( 'airwallex_webhook_secret' . $suffix, '' ) !== $account->getWebhookSecret() ) {
+			update_option( 'airwallex_webhook_secret' . $suffix, $account->getWebhookSecret(), true );
+		}
+		update_option( 'airwallex_account_id' . $suffix, $account->getAccountId(), true );
+		update_option( 'airwallex_account_name' . $suffix, $account->getAccountName(), true );
+		update_option( Util::getConnectionTypeOptionKey( $env ), $account->getConnectionType(), true );
 	}
 }

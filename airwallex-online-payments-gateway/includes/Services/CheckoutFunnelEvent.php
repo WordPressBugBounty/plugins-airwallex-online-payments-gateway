@@ -24,11 +24,11 @@ class CheckoutFunnelEvent {
 		'ORDER_STATUS_UPDATED',
 	);
 
-	public static function isValidEvent( $eventName ) {
+	public static function isValidEvent( $eventName ): bool {
 		return in_array( $eventName, self::EVENTS, true );
 	}
 
-	public static function isPaidOrderStatus( $status ) {
+	public static function isPaidOrderStatus( $status ): bool {
 		$status = str_replace( 'wc-', '', (string) $status );
 		$paid   = class_exists( OrderStatus::class )
 			? array( OrderStatus::PROCESSING, OrderStatus::COMPLETED )
@@ -36,21 +36,21 @@ class CheckoutFunnelEvent {
 		return in_array( $status, $paid, true );
 	}
 
-	public static function normalizeId( $value ) {
+	public static function normalizeId( $value ): string {
 		$value = substr( trim( (string) $value ), 0, self::MAX_SESSION_LENGTH );
 		return ( '' !== $value && preg_match( '/^[A-Za-z0-9_-]{1,64}$/', $value ) ) ? $value : '';
 	}
 
-	public static function normalizeIntentId( $intentId ) {
+	public static function normalizeIntentId( $intentId ): string {
 		$intentId = trim( (string) $intentId );
 		return strlen( $intentId ) <= self::MAX_SESSION_LENGTH ? self::normalizeId( $intentId ) : '';
 	}
 
-	public static function normalizeSessionId( $sessionId ) {
+	public static function normalizeSessionId( $sessionId ): string {
 		return self::normalizeId( $sessionId );
 	}
 
-	public static function funnelPaymentMethod( $methodCode, $from = '' ) {
+	public static function funnelPaymentMethod( $methodCode, $from = '' ): string {
 		$from = strtolower( trim( (string) $from ) );
 		if ( in_array( $from, array( 'googlepay', 'applepay' ), true ) ) {
 			return $from;
@@ -72,7 +72,7 @@ class CheckoutFunnelEvent {
 		return ( 'express_checkout' === $code && '' !== $from ) ? $from : $code;
 	}
 
-	public static function buildConfirmMessage( $sessionId, $intentId, $paymentMethod ) {
+	public static function buildConfirmMessage( $sessionId, $intentId, $paymentMethod ): array {
 		return self::buildMessage(
 			'PAYMENT_INTENT_CONFIRMED',
 			$sessionId,
@@ -83,7 +83,10 @@ class CheckoutFunnelEvent {
 		);
 	}
 
-	public static function buildMessage( $eventName, $sessionId, $paymentMethod = '', $isDefault = false, $errorReason = '', array $extra = array() ) {
+	public static function buildMessage( $eventName, $sessionId, $paymentMethod = '', $isDefault = false, $errorReason = '', array $extra = array() ): array {
+		$sessionId     = (string) $sessionId;
+		$paymentMethod = (string) $paymentMethod;
+		$errorReason   = (string) $errorReason;
 		$message = array(
 			'funnel' => 'checkout',
 			'event'  => (string) $eventName,

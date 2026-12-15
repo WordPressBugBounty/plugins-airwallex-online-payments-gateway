@@ -12,6 +12,7 @@ use Airwallex\PayappsPlugin\CommonLibrary\Exception\RequestException;
 use Airwallex\PayappsPlugin\CommonLibrary\Gateway\AWXClientAPI\PaymentConsent\Retrieve as RetrievePaymentConsent;
 use Airwallex\PayappsPlugin\CommonLibrary\Struct\PaymentConsent as StructPaymentConsent;
 use Airwallex\PayappsPlugin\CommonLibrary\Gateway\PluginService\Log as RemoteLog;
+use Airwallex\Services\PluginHelper;
 use Airwallex\Services\Util;
 use Exception;
 use Airwallex\Services\CacheService;
@@ -19,6 +20,7 @@ use Airwallex\Services\LogService;
 use Airwallex\Services\OrderService;
 use Airwallex\PayappsPlugin\CommonLibrary\UseCase\PaymentMethodType\GetList as GetPaymentMethodTypesList;
 use WC_HTTPS;
+use WC_Order;
 use Airwallex\PayappsPlugin\CommonLibrary\Gateway\AWXClientAPI\PaymentIntent\Confirm as ConfirmPaymentIntentRequest;
 use Airwallex\PayappsPlugin\CommonLibrary\Struct\PaymentIntent as StructPaymentIntent;
 use Airwallex\PayappsPlugin\CommonLibrary\Gateway\AWXClientAPI\Refund\Create as CreateRefund;
@@ -102,7 +104,7 @@ trait AirwallexGatewayTrait {
 
 			return $logos;
 		} catch ( Exception $e ) {
-			$this->logService->error( 'unable to get payment logos', array( 'exception' => $e->getMessage() ) );
+			$this->logService->error( 'Failed to get payment logos.', LogService::exceptionMetadata( $e ) );
 		}
 		return $logos;
 	}
@@ -119,25 +121,25 @@ trait AirwallexGatewayTrait {
 		return $iconArray;
 	}
 
-	public function is_submit_order_details() {
+	public function is_submit_order_details(): bool {
 		return in_array( get_option( 'airwallex_submit_order_details' ), array( 'yes', 1, true, '1' ), true );
 	}
 
-	public function temporary_order_status_after_decline() {
+	public function temporary_order_status_after_decline(): string {
 		$temporaryOrderStatus = get_option( 'airwallex_temporary_order_status_after_decline' );
-		return $temporaryOrderStatus ? $temporaryOrderStatus : 'pending';
+		return is_string( $temporaryOrderStatus ) && '' !== $temporaryOrderStatus ? $temporaryOrderStatus : 'pending';
 	}
 
-	public function is_sandbox() {
+	public function is_sandbox(): bool {
 		return in_array( get_option( 'airwallex_enable_sandbox' ), array( true, 'yes' ), true );
 	}
 
-	public function isRemoteLoggingEnabled() {
-		return in_array( get_option( 'do_remote_logging' ), array( 'yes', 1, true, '1' ), true );
+	public function isRemoteLoggingEnabled(): bool {
+		return LogService::isRemoteLogActive();
 	}
 
-	public function getPaymentFormTemplate() {
-		return get_option( 'airwallex_payment_page_template' );
+	public function getPaymentFormTemplate(): string {
+		return (string) get_option( 'airwallex_payment_page_template', '' );
 	}
 
 	public function get_payment_url( $type ) {
@@ -149,7 +151,7 @@ trait AirwallexGatewayTrait {
 		return WC()->api_request_url( static::ROUTE_SLUG );
 	}
 
-	public function needs_setup() {
+	public function needs_setup(): bool {
 		return true;
 	}
 
@@ -183,8 +185,9 @@ trait AirwallexGatewayTrait {
 		return $permalink;
 	}
 
-	public static function getSettings() {
-		return get_option(AIRWALLEX_PLUGIN_NAME . self::GATEWAY_ID . '_settings', []);
+	public static function getSettings(): array {
+		$settings = get_option( AIRWALLEX_PLUGIN_NAME . self::GATEWAY_ID . '_settings', [] );
+		return is_array( $settings ) ? $settings : [];
 	}
 
 	public function do_subscription_payment( $amount, $order ) {
@@ -235,23 +238,38 @@ trait AirwallexGatewayTrait {
 				return;
 			}
 
-			LogService::getInstance()->error( 'capture failed: ' . $paymentIntent->getId() );
+			LogService::getInstance()->error(
+				'Subscription payment capture failed.',
+				array(
+					'payment_intent_id' => $paymentIntent->getId(),
+					'order_id'          => $order->get_id(),
+					'status'            => $paymentIntentAfterCapture->getStatus(),
+					'error_code'        => RemoteLog::ERROR_CODE_UNEXPECTED_STATUS,
+				),
+				'',
+				RemoteLog::ON_PAYMENT_CAPTURE_ERROR
+			);
 			$order->add_order_note( 'Airwallex payment failed capture' );
 			throw new Exception( 'Airwallex payment failed capture: ' . $paymentIntent->getId() );
 		} catch ( Exception $e ) {
 			$this->markSubscriptionPaymentFailed( $order, $e->getMessage() );
-			LogService::getInstance()->error( 'do_subscription_payment failed', $e->getMessage() );
-			RemoteLog::error( $e->getMessage(), RemoteLog::ON_PAYMENT_CONFIRMATION_ERROR );
+			LogService::getInstance()->error(
+				'Subscription payment confirmation failed.',
+				LogService::exceptionMetadata( $e, array( 'order_id' => $order->get_id() ) ),
+				'',
+				RemoteLog::ON_PAYMENT_CONFIRMATION_ERROR
+			);
 		}
 	}
 
 	/**
 	 * Record a renewal payment failure on this renewal order.
 	 *
-	 * Subscriptions 7.9+ can attach the failure to this order. Older releases only
-	 * expose payment_failed(), which marks the latest related order instead, so
-	 * that fallback is not used. Failing this order lets Subscriptions' own status
-	 * hook suspend the subscription when this order is the latest renewal.
+	 * Subscriptions 7.9+ handles failing the order, updating the subscription, and
+	 * applying any configured payment retry rule (which may move the order back to
+	 * pending). Do not overwrite the order status back to failed afterward.
+	 * Older releases only expose payment_failed(), which marks the latest related
+	 * order instead, so fall back to failing only this renewal order.
 	 *
 	 * @param WC_Order $order  Renewal order.
 	 * @param string   $reason Failure reason.
@@ -266,7 +284,11 @@ trait AirwallexGatewayTrait {
 			: null;
 
 		if ( is_object( $subscription ) && is_callable( array( $subscription, 'payment_failed_for_related_order' ) ) ) {
+			if ( '' !== (string) $reason && is_object( $order ) && is_callable( array( $order, 'add_order_note' ) ) ) {
+				$order->add_order_note( $reason );
+			}
 			$subscription->payment_failed_for_related_order( 'on-hold', $order );
+			return;
 		}
 
 		if ( is_object( $order ) && is_callable( array( $order, 'update_status' ) ) ) {
@@ -287,13 +309,23 @@ trait AirwallexGatewayTrait {
 			return $this->processRefundWithOrderLock( $order_id, $amount, $reason );
 		} catch ( RequestException $e ) {
 			$error = json_decode( $e->getMessage(), true );
+			LogService::getInstance()->error(
+				'Order refund request failed.',
+				LogService::exceptionMetadata( $e, array( 'order_id' => $order_id ) ),
+				'',
+				RemoteLog::ON_REFUND_ERROR
+			);
 			if ( is_array( $error ) && isset( $error['message'] ) ) {
-				LogService::getInstance()->debug( __METHOD__ . " - Order: {$order_id}, refund failed, {$e->getMessage()}" );
 				return new \WP_Error( 'error', 'Refund failed: ' . $error['message'] );
 			}
 			return new \WP_Error( 'error', 'Refund failed: ' . $e->getMessage() );
 		} catch ( \Exception $e ) {
-			LogService::getInstance()->debug( __METHOD__ . " - Order: {$order_id}, refund failed, {$e->getMessage()}" );
+			LogService::getInstance()->error(
+				'Order refund failed.',
+				LogService::exceptionMetadata( $e, array( 'order_id' => $order_id ) ),
+				'',
+				RemoteLog::ON_REFUND_ERROR
+			);
 			return new \WP_Error( 'error', 'Refund failed: ' . $e->getMessage() );
 		} finally {
 			$orderService->releaseOrderRefundLock( $order_id );
@@ -330,7 +362,7 @@ trait AirwallexGatewayTrait {
 
 		$metaKey = OrderService::META_REFUND_ID . $refund->getId();
 		if ( $order->meta_exists( $metaKey ) ) {
-			throw new Exception( esc_html( 'refund ' . $refund->getId() . ' already exists.' ), '1' );
+			throw new Exception( esc_html( 'refund ' . $refund->getId() . ' already exists.' ), 1 );
 		}
 
 		$order->add_order_note(
@@ -365,21 +397,22 @@ trait AirwallexGatewayTrait {
 			$orderId = (int) $_GET['order_id'];
 		}
 
-		if (empty($orderId)) {
-			$orderId = (int) WC()->session->get('airwallex_order', 0);
+		if ( empty( $orderId ) && function_exists( 'WC' ) && WC() && WC()->session ) {
+			$orderId = (int) WC()->session->get( 'airwallex_order', 0 );
 		}
 
-		if (empty($orderId)) {
-			$orderId = (int) WC()->session->get('order_awaiting_payment', 0);
+		if ( empty( $orderId ) && function_exists( 'WC' ) && WC() && WC()->session ) {
+			$orderId = (int) WC()->session->get( 'order_awaiting_payment', 0 );
 		}
 
 		if (empty($orderId)) {
 			$errorMessage = 'Unable to retrieve a valid order ID.';
 			$diagnosticParams = [
 				// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Diagnostic logging of the redirect-back query string; cast to int and not used for any state change.
-				'order_id' => isset( $_GET['order_id'] ) ? (int) $_GET['order_id'] : null,
+				'order_id'   => isset( $_GET['order_id'] ) ? (int) $_GET['order_id'] : null,
+				'error_code' => RemoteLog::ERROR_CODE_ORDER_NOT_FOUND,
 			];
-			RemoteLog::error( json_encode(['msg' => $errorMessage, 'params' => $diagnosticParams]), RemoteLog::ON_PAYMENT_CONFIRMATION_ERROR);
+			LogService::remoteError( $errorMessage, RemoteLog::ON_PAYMENT_CONFIRMATION_ERROR, $diagnosticParams);
 			throw new Exception( esc_html__( 'Unable to retrieve a valid order ID.', 'airwallex-online-payments-gateway' ) );
 		}
 
@@ -387,14 +420,15 @@ trait AirwallexGatewayTrait {
 		if ( empty($order) ) {
 			$errorMessage = 'Unable to retrieve a valid order.';
 			$diagnosticParams = [
-				'order_id' => $orderId,
+				'order_id'   => $orderId,
+				'error_code' => RemoteLog::ERROR_CODE_ORDER_NOT_FOUND,
 			];
-			RemoteLog::error( json_encode(['msg' => $errorMessage, 'params' => $diagnosticParams]), RemoteLog::ON_PAYMENT_CONFIRMATION_ERROR);
+			LogService::remoteError( $errorMessage, RemoteLog::ON_PAYMENT_CONFIRMATION_ERROR, $diagnosticParams);
 			throw new Exception( esc_html__( 'Unable to retrieve a valid order.', 'airwallex-online-payments-gateway' ) );
 		}
 
 		// phpcs:ignore WordPress.Security.NonceVerification.Recommended,WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Order key is the authorization secret for this order; wc_clean() sanitizes the value.
-		$orderKey = isset( $_GET['order_ref'] ) ? wc_clean( wp_unslash( $_GET['order_ref'] ) ) : '';
+		$orderKey = isset( $_GET['order_ref'] ) && is_string( $_GET['order_ref'] ) ? wc_clean( wp_unslash( $_GET['order_ref'] ) ) : '';
 		if ( ! is_string( $orderKey ) ) {
 			$orderKey = '';
 		}
@@ -467,10 +501,15 @@ trait AirwallexGatewayTrait {
 			// whichever account happens to be current rejects valid details
 			// whenever the subscription is not on the default account.
 			$account = $this->subscriptionAccount( $subscription );
-			/** @var StructPaymentConsent $paymentConsent */
-			$paymentConsent = $account instanceof ConnectedAccount
-				? ClientFactory::withAccount( $account, $retrieve )
-				: $retrieve();
+			try {
+				/** @var StructPaymentConsent $paymentConsent */
+				$paymentConsent = $account instanceof ConnectedAccount
+					? ClientFactory::withAccount( $account, $retrieve )
+					: $retrieve();
+			} catch ( Exception $e ) {
+				LogService::getInstance()->error( 'Failed to retrieve payment consent.', LogService::exceptionMetadata( $e ), '', RemoteLog::ON_SAVE_CARD_ERROR );
+				throw new Exception( esc_html__( 'Invalid Airwallex Payment Consent.', 'airwallex-online-payments-gateway' ) );
+			}
 			if ( empty($paymentConsent->getStatus()) || $paymentConsent->getStatus() !== StructPaymentConsent::STATUS_VERIFIED ) {
 				throw new Exception( esc_html__("Invalid Airwallex Payment Consent.", 'airwallex-online-payments-gateway') );
 			}
@@ -488,7 +527,7 @@ trait AirwallexGatewayTrait {
 	 * @param AccountRepository|null $repository
 	 * @return ConnectedAccount|null
 	 */
-	protected function subscriptionAccount( $subscription, $repository = null ) {
+	protected function subscriptionAccount( $subscription, ?AccountRepository $repository = null ): ?ConnectedAccount {
 		$repository = $repository instanceof AccountRepository ? $repository : new AccountRepository();
 
 		$accountId = '';
@@ -530,7 +569,7 @@ trait AirwallexGatewayTrait {
 	 *
 	 * @return ConnectedAccount|null
 	 */
-	public function bindPreviewAccount() {
+	public function bindPreviewAccount(): ?ConnectedAccount {
 		$account = ( new AccountRouter() )->resolveForPreview();
 		if ( $account instanceof ConnectedAccount && '' !== $account->getAccountId() ) {
 			ClientFactory::forAccount( $account );
@@ -539,7 +578,7 @@ trait AirwallexGatewayTrait {
 		return null;
 	}
 
-	protected function previewMerchantInfo() {
+	protected function previewMerchantInfo(): array {
 		$account = ( new AccountRouter() )->resolveForPreview();
 		if ( ! $account instanceof ConnectedAccount || '' === $account->getAccountId() ) {
 			return Util::getMerchantInfoFromJwtToken() ?: array();
@@ -549,12 +588,12 @@ trait AirwallexGatewayTrait {
 			$accountId = Util::accountIdFromJwt( is_string( $token ) ? $token : '' );
 			return '' !== $accountId ? array( 'accountId' => $accountId ) : array();
 		} catch ( Exception $e ) {
-			LogService::getInstance()->error( 'preview merchant info failed: ' . $e->getMessage() );
+			LogService::getInstance()->error( 'Failed to load preview merchant info.', LogService::exceptionMetadata( $e ) );
 			return array();
 		}
 	}
 
-	public function getActivePaymentMethodTypeItems() {
+	public function getActivePaymentMethodTypeItems(): array {
 		$cacheName = 'awxActivePaymentMethodTypes';
 		$current   = ClientFactory::current();
 		$cacheService = $current instanceof ConnectedAccount
@@ -567,15 +606,15 @@ trait AirwallexGatewayTrait {
 			try {
 				$paymentMethodTypes = (new GetPaymentMethodTypesList())->setCacheTime(300)->setActive(true)->setIncludeResources(true)->get();
 			} catch ( Exception $e ) {
-				LogService::getInstance()->error(__METHOD__ . ' Failed to get payment method types: ' . $e->getMessage());
+				LogService::getInstance()->error( 'Failed to get active payment method types.', LogService::exceptionMetadata( $e ) );
 			}
 			$cacheService->set( $cacheName, $paymentMethodTypes, MINUTE_IN_SECONDS );
 		}
 
-		return $paymentMethodTypes;
+		return is_array( $paymentMethodTypes ) ? $paymentMethodTypes : [];
 	}
 
-	public function getActivePaymentMethodTypeNames() {
+	public function getActivePaymentMethodTypeNames(): array {
 		$activePaymentMethodTypeNames = [];
 		try {
 			$activePaymentMethodTypeItems = $this->getActivePaymentMethodTypeItems();
@@ -583,12 +622,12 @@ trait AirwallexGatewayTrait {
 				$activePaymentMethodTypeNames[] = $activeItem->getName();
 			}
 		} catch( Exception $e) {
-			LogService::getInstance()->error('getActivePaymentMethodTypeNames failed: ', $e->getMessage());
+			LogService::getInstance()->error( 'Failed to get active payment method type names.', LogService::exceptionMetadata( $e ) );
 		}
 		return $activePaymentMethodTypeNames;
 	}
 
-	public function getActivePaymentMethodTypeResources() {
+	public function getActivePaymentMethodTypeResources(): array {
 		$activePaymentMethodTypeResources = [];
 		try {
 			$activePaymentMethodTypeItems = $this->getActivePaymentMethodTypeItems();
@@ -596,38 +635,38 @@ trait AirwallexGatewayTrait {
 				$activePaymentMethodTypeResources[$activeItem->getName()][$activeItem->getTransactionMode()] = $activeItem->getResources();
 			}
 		} catch( Exception $e) {
-			LogService::getInstance()->error('getActivePaymentMethodTypeResources failed: ', $e->getMessage());
+			LogService::getInstance()->error( 'Failed to get active payment method type resources.', LogService::exceptionMetadata( $e ) );
 		}
 		return $activePaymentMethodTypeResources;
 	}
 
-	public function get_icon() {
+	public function get_icon(): string {
 		$icon = $this->getIcon();
 
 		if ( $icon['url'] ) {
-			$icon = '<img src="' . WC_HTTPS::force_https_url( $icon['url'] ) . '" class="airwallex-card-icon" alt="' . esc_attr( $this->get_title() ) . '" />';
+			$icon = '<img src="' . esc_url( WC_HTTPS::force_https_url( $icon['url'] ) ) . '" class="airwallex-card-icon" alt="' . esc_attr( $this->get_title() ) . '" />';
 
-			return apply_filters( 'woocommerce_gateway_icon', $icon, $this->id ); // phpcs:ignore
+			return (string) apply_filters( 'woocommerce_gateway_icon', $icon, $this->id ); // phpcs:ignore
 		} else {
-			return parent::get_icon();
+			return (string) parent::get_icon();
 		}
 	}
 
-	public function getIcon() {
+	public function getIcon(): array {
 		$paymentMethodTypes = $this->getActivePaymentMethodTypeResources();
 		$iconUrl = '';
 		if ( ! empty( $paymentMethodTypes[$this->paymentMethodType]['oneoff']['logos']['svg'] ) ) {
-			$iconUrl = $paymentMethodTypes[$this->paymentMethodType]['oneoff']['logos']['svg'];
+			$iconUrl = (string) $paymentMethodTypes[$this->paymentMethodType]['oneoff']['logos']['svg'];
 		} else if ( ! empty( $paymentMethodTypes[$this->paymentMethodType]['recurring']['logos']['svg'] ) ) {
-			$iconUrl = $paymentMethodTypes[$this->paymentMethodType]['recurring']['logos']['svg'];
+			$iconUrl = (string) $paymentMethodTypes[$this->paymentMethodType]['recurring']['logos']['svg'];
 		}
 		return [
 			'url' => $iconUrl,
-			'alt' => $this->title,
+			'alt' => (string) $this->title,
 		];
 	}
 
-	public function paymentMethodNotEnabledMessage($paymentMethodName) {
+	public function paymentMethodNotEnabledMessage( string $paymentMethodName ): string {
 		$activatePaymentMethodUrl = Util::getDomainUrl() . '/app/acquiring/payment-methods/other-pms';
 		return sprintf(
 			/* translators: Placeholder 1: Payment method type. Placeholder 2: Opening a tag. Placeholder 3: Close a tag. Placeholder 4: Payment method type */
@@ -659,7 +698,7 @@ trait AirwallexGatewayTrait {
                                     id="<?php echo esc_attr($fieldKey); ?>"
                                     name="<?php echo esc_attr($fieldKey); ?>"
                                     value="yes"
-                                    <?php checked(in_array($value, ['yes', true, 1, 'true', 1], true)); ?>
+                                    <?php checked( in_array( $value, array( 'yes', true, 1, 'true', '1' ), true ) ); ?>
                             />
                             <input type="hidden" name="awx_payment_method_type" value="<?php echo esc_attr(self::PAYMENT_METHOD_TYPE_NAME); ?>" />
                             <label for="<?php echo esc_attr($fieldKey); ?>">
@@ -668,7 +707,7 @@ trait AirwallexGatewayTrait {
                             <span class="wc-awx-checkbox-spinner" style="position: absolute;"></span>
                         </div>
                         <div class="wc-awx-checkbox-error-message awx-payment-method-not-enabled">
-                            <img src='<?php echo esc_attr(AIRWALLEX_PLUGIN_URL); ?>/assets/images/warning.svg'>
+                            <img src='<?php echo esc_attr( PluginHelper::getPluginUrl( 'assets/images/warning.svg' ) ); ?>'>
                             <?php echo wp_kses_post($this->paymentMethodNotEnabledMessage(self::paymentMethodTypeNames()[self::PAYMENT_METHOD_TYPE_NAME] ?? '')); ?>
                         </div>
                         <div class="wc-awx-checkbox-error-message awx-request-failed">
@@ -683,17 +722,17 @@ trait AirwallexGatewayTrait {
 		return ob_get_clean();
 	}
 
-    public function isCartOrProductPage()
+    public function isCartOrProductPage(): bool
     {
         return is_product() || is_cart() || wc_post_content_has_shortcode('product_page');
     }
 
-    public function isCheckoutContextPage()
+    public function isCheckoutContextPage(): bool
     {
         if ( function_exists( 'is_order_received_page' ) && is_order_received_page() ) {
             return false;
         }
         // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- WooCommerce-controlled query var; only checked for presence.
-        return is_checkout() || is_account_page() || ! empty( $_REQUEST['change_payment_method'] );
+        return PluginHelper::isCheckoutPage() || is_account_page() || ! empty( $_REQUEST['change_payment_method'] );
     }
 }

@@ -145,7 +145,7 @@ class Quote extends AbstractBase
      */
     public function getClientRate(): float
     {
-        return $this->clientRate;
+        return $this->clientRate ?? 0.0;
     }
 
     /**
@@ -240,7 +240,7 @@ class Quote extends AbstractBase
      */
     public function getPaymentAmount(): float
     {
-        return $this->paymentAmount;
+        return $this->paymentAmount ?? 0.0;
     }
 
     /**
@@ -259,7 +259,7 @@ class Quote extends AbstractBase
      */
     public function getTargetAmount(): float
     {
-        return $this->targetAmount;
+        return $this->targetAmount ?? 0.0;
     }
 
     /**

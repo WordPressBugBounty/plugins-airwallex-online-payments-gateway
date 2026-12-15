@@ -2,12 +2,12 @@
 
 namespace Airwallex\PayappsPlugin\CommonLibrary\Gateway\AWXClientAPI;
 
-use Airwallex\PayappsPlugin\CommonLibrary\Cache\CacheManager;
 use Airwallex\PayappsPlugin\CommonLibrary\Cache\CacheTrait;
 use Airwallex\PayappsPlugin\CommonLibrary\Configuration\Init;
 use Airwallex\PayappsPlugin\CommonLibrary\Exception\UnauthorizedException;
 use Airwallex\PayappsPlugin\CommonLibrary\Exception\RequestException;
 use Airwallex\PayappsPlugin\CommonLibrary\Struct\Response;
+use Airwallex\PayappsPlugin\CommonLibrary\Util\UrlHelper;
 use Error;
 use Exception;
 
@@ -26,6 +26,7 @@ abstract class AbstractApi
      * @var int
      */
     const TIMEOUT = 30;
+    const ALLOW_PLAIN_OK_RESPONSE = false;
 
     /**
      * @var string
@@ -45,7 +46,7 @@ abstract class AbstractApi
     /**
      * @var string
      */
-    const X_API_VERSION = '2024-06-30';
+    const X_API_VERSION = '2026-08-21';
 
     /**
      * @var array
@@ -75,8 +76,7 @@ abstract class AbstractApi
         try {
             return $this->doSend();
         } catch (UnauthorizedException $e) {
-            $cache = CacheManager::getInstance();
-            $cache->remove(self::ACCESS_TOKEN_CACHE_KEY);
+            $this->cacheRemove(self::ACCESS_TOKEN_CACHE_KEY);
             return $this->doSend();
         }
     }
@@ -88,13 +88,29 @@ abstract class AbstractApi
     public function doSend()
     {
         try {
-            if (Init::getInstance()->get('plugin_type') === 'woo_commerce') {
+            if ($this->getPluginType() === 'woo_commerce') {
                 return $this->wpHttpSend();
             }
             return $this->guzzleHttpSend();
         } catch (Error $e) {
             throw new Exception($e->getMessage());
         }
+    }
+
+    /**
+     * @return string
+     */
+    protected function getPluginType(): string
+    {
+        return (string) Init::getInstance()->get('plugin_type');
+    }
+
+    /**
+     * @return int
+     */
+    protected function getTimeout(): int
+    {
+        return static::TIMEOUT;
     }
 
     /**
@@ -105,19 +121,22 @@ abstract class AbstractApi
     {
         if ($statusCode >= 400 && $statusCode < 500) {
             if ($statusCode === 401) {
-                throw new UnauthorizedException($body);
+                throw new UnauthorizedException($body, $statusCode);
             }
-            throw new RequestException($body);
+            throw new RequestException($body, $statusCode);
         }
         // A server error may contain valid JSON, so reject it before success parsing.
         if ($statusCode >= 500) {
-            throw new \Exception('Server error: HTTP ' . $statusCode);
+            throw new \Exception('Server error: HTTP ' . $statusCode, $statusCode);
         }
-        if ($body === 'ok') {
+        if ($statusCode < 200 || $statusCode >= 300) {
+            throw new Exception('Unexpected response: HTTP ' . $statusCode, $statusCode);
+        }
+        if (static::ALLOW_PLAIN_OK_RESPONSE && $body === 'ok') {
             return;
         }
         $responseData = json_decode($body, true);
-        if ($responseData === null) {
+        if (!is_array($responseData)) {
             throw new Exception('Malformed JSON in response');
         }
     }
@@ -133,19 +152,25 @@ abstract class AbstractApi
             'x-api-version' => self::X_API_VERSION
         ]);
 
-        if ($this->getMethod() === 'GET') {
-            $data = wp_remote_get($url . '?' . http_build_query($this->params), [
-                'timeout' => static::TIMEOUT,
+        $method = strtoupper($this->getMethod());
+        if ($method === 'GET') {
+            $query = http_build_query($this->params);
+            $data = wp_remote_get($query !== '' ? $url . '?' . $query : $url, [
+                'timeout' => $this->getTimeout(),
                 'headers' => $headers,
             ]);
         } else {
             $this->initializePostParams();
+            $encodedBody = json_encode($this->params);
+            if ($encodedBody === false) {
+                throw new Exception('Failed to encode request payload');
+            }
             $data = wp_remote_post($url, [
-                'method' => $this->getMethod(),
-                'timeout' => static::TIMEOUT,
+                'method' => $method,
+                'timeout' => $this->getTimeout(),
                 'redirection' => 5,
                 'headers' => $headers,
-                'body' => json_encode($this->params),
+                'body' => $encodedBody,
                 'cookies' => array(),
             ]);
         }
@@ -153,8 +178,8 @@ abstract class AbstractApi
         if (is_wp_error($data)) {
             throw new Exception($data->get_error_message());
         }
-        $statusCode = wp_remote_retrieve_response_code($data);
-        $body = $data['body'] ?? '';
+        $statusCode = (int) wp_remote_retrieve_response_code($data);
+        $body = (string) ($data['body'] ?? '');
         $this->checkResponse($body, $statusCode);
         $response->setBody($body);
         return $this->parseResponse($response);
@@ -171,11 +196,11 @@ abstract class AbstractApi
 
         $clientConfig = [
             $isLegacyGuzzle ? 'base_url' : 'base_uri' => $this->getBaseUrl(),
-            'timeout' => static::TIMEOUT,
+            'timeout' => $this->getTimeout(),
         ];
 
         if ($isLegacyGuzzle) {
-            $clientConfig['defaults'] = ['timeout' => static::TIMEOUT];
+            $clientConfig['defaults'] = ['timeout' => $this->getTimeout()];
         }
 
         $client = $this->createHttpClient($clientConfig);
@@ -296,8 +321,25 @@ abstract class AbstractApi
         return $this->metadata + [
             'php_version' => phpversion(),
             'platform_version' => Init::getInstance()->get('platform_version'),
-            'host' => $_SERVER['HTTP_HOST'] ?? '',
+            'host' => $this->getMetadataHost(),
         ];
+    }
+
+    protected function getMetadataHost(): string
+    {
+        $configured = Init::getInstance()->get('host');
+        if (is_string($configured) && trim($configured) !== '') {
+            $candidate = trim($configured);
+            $parts = strpos($candidate, '://') !== false ? parse_url($candidate) : null;
+            if (is_array($parts) && !empty($parts['host'])) {
+                $candidate = $parts['host'] . (isset($parts['port']) ? ':' . (int) $parts['port'] : '');
+            }
+            $sanitized = UrlHelper::sanitizeHost($candidate);
+            if ($sanitized !== '') {
+                return $sanitized;
+            }
+        }
+        return UrlHelper::sanitizeHost($_SERVER['HTTP_HOST'] ?? '');
     }
 
     /**
@@ -310,19 +352,25 @@ abstract class AbstractApi
         return $this;
     }
 
+    public static function normalizeEnv(string $env): string
+    {
+        $env = strtolower(trim($env));
+        if ($env === 'prod' || $env === 'production') {
+            return 'prod';
+        }
+        return $env === 'staging' ? 'staging' : 'sandbox';
+    }
+
     /**
      * @return string
      */
     protected function getBaseUrl(): string
     {
-        $env = Init::getInstance()->get('env');
-        if ($env === 'staging') {
-            return static::STAGING_BASE_URL;
+        $env = self::normalizeEnv((string) Init::getInstance()->get('env'));
+        if ($env === 'prod') {
+            return static::PRODUCTION_BASE_URL;
         }
-        if ($env === 'sandbox') {
-            return static::SANDBOX_BASE_URL;
-        }
-        return static::PRODUCTION_BASE_URL;
+        return $env === 'staging' ? static::STAGING_BASE_URL : static::SANDBOX_BASE_URL;
     }
 
     /**
